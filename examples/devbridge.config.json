@@ -1,0 +1,22 @@
+{
+  "autoCheckpoint": false,
+  "tasks": {
+    "typecheck": { "cmd": "npx", "args": ["tsc", "--noEmit", "--pretty", "false"], "timeoutMs": 180000, "parser": "tsc", "description": "TypeScript typecheck" },
+    "test": { "cmd": "npm", "args": ["test", "--silent"], "timeoutMs": 300000, "parser": "none", "argsSchema": { "pattern": "string" } },
+    "build": { "cmd": "npm", "args": ["run", "build"], "timeoutMs": 300000 },
+    "lint": { "cmd": "npm", "args": ["run", "lint"], "timeoutMs": 120000 },
+    "install": { "cmd": "npm", "args": ["install", "--ignore-scripts"], "policy": "ask", "description": "Install dependensi (perlu persetujuan)" }
+  },
+  "policy": {
+    "read_file": "allow",
+    "list_files": "allow",
+    "search": "allow",
+    "write_file": "allow",
+    "str_replace": "allow",
+    "make_dir": "allow",
+    "move_path": "ask",
+    "delete_path": "ask",
+    "git_restore": "ask"
+  },
+  "limits": { "maxReadBytes": 262144, "maxOutputBytes": 1048576, "maxWriteBytes": 2097152, "maxBinaryBytes": 268435456, "maxChunkBytes": 1048576 }
+}

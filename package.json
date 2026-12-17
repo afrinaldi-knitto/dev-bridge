@@ -1,0 +1,37 @@
+{
+  "name": "devbridge",
+  "version": "0.1.0",
+  "description": "MCP workbench lokal + Cloudflare Tunnel: Claude sebagai otak, DevBridge sebagai tangan di mesin lokalmu.",
+  "type": "module",
+  "bin": {
+    "devbridge": "bin/devbridge.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server/cli.ts start --root ./test/fixtures/ts-sample --port 7777 --tunnel off",
+    "start": "node bin/devbridge.js start",
+    "build": "tsc -p tsconfig.server.json",
+    "build:ui": "node -e \"console.log('UI vanilla di public/ — tidak perlu build terpisah')\"",
+    "typecheck": "tsc -p tsconfig.server.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "chokidar": "^4.0.3",
+    "commander": "^12.1.0",
+    "express": "^4.21.2",
+    "ignore": "^6.0.2",
+    "pino": "^9.5.0",
+    "tree-kill": "^1.2.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

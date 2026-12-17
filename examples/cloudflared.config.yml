@@ -1,0 +1,15 @@
+# Contoh ~/.cloudflared/config.yml untuk Named Tunnel (lihat docs/security.md).
+# Sesuaikan UUID, credentials-file, dan hostname dengan punyamu.
+tunnel: <UUID-TUNNELMU>
+credentials-file: /home/USER/.cloudflared/<UUID-TUNNELMU>.json
+
+ingress:
+  # /mcp (Claude/Gemini) + OAuth Gemini (discovery .well-known + /oauth/*)
+  - hostname: mcp.domainmu.com
+    path: ^/mcp
+    service: http://127.0.0.1:7777
+  - hostname: mcp.domainmu.com
+    path: ^/(oauth|\.well-known)/
+    service: http://127.0.0.1:7777
+  # semua yang lain → 404 (UI tidak pernah terekspos)
+  - service: http_status:404

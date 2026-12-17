@@ -1,0 +1,107 @@
+import { createServer, type Server } from "node:http";
+import { randomBytes } from "node:crypto";
+import type { Express } from "express";
+import { loadProjectConfig } from "./config/loadConfig.js";
+import { defaultTasks } from "./core/projectInfo.js";
+import { startWatcher } from "./core/watcher.js";
+import { createContext, type Ctx } from "./context.js";
+import { createApp } from "./http/app.js";
+import { loadOrCreateToken } from "./auth/token.js";
+import { logger } from "./util/logger.js";
+
+export interface StartedDevBridge {
+  ctx: Ctx;
+  app: Express;
+  server: Server;
+  port: number;
+  launchKey: string;
+  close: () => Promise<void>;
+}
+
+export async function startDevBridge(opts: {
+  root: string;
+  port?: number;
+  tunnel?: "quick" | "named" | "off";
+  tunnelName?: string;
+  hostname?: string;
+  withWatcher?: boolean;
+  launchKey?: string;
+}): Promise<StartedDevBridge> {
+  const port = opts.port ?? 7777;
+  // Kanonikalisasi root (realpath) sejak awal: path pendek Windows 8.3 vs path
+  // panjang membuat relative-path watcher/tree/search rusak bila tidak disamakan.
+  const { realpath } = await import("node:fs/promises");
+  const root = await realpath(opts.root).catch(() => opts.root);
+  const projectConfig = await loadProjectConfig(root);
+  const defaults = await defaultTasks(root);
+  projectConfig.tasks = { ...defaults, ...projectConfig.tasks };
+  const token = await loadOrCreateToken();
+  const launchKey = opts.launchKey ?? randomBytes(24).toString("base64url");
+  const ctx = createContext({ root, config: projectConfig, token, port });
+  const app = createApp(ctx, { launchKey });
+  const server = createServer(app);
+  // Retry singkat bila port masih dipegang proses lama (restart dari UI):
+  // proses baru diluncurkan sebelum proses lama benar-benar keluar.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onErr = (e: NodeJS.ErrnoException) => reject(e);
+        server.once("error", onErr);
+        server.listen(port, "127.0.0.1", () => { server.removeListener("error", onErr); resolve(); });
+      });
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code !== "EADDRINUSE" || attempt >= 24) throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  const actualPort = (server.address() as { port: number }).port;
+  ctx.port = actualPort;
+  if (opts.withWatcher !== false) {
+    ctx.watcher = startWatcher(root, ctx.bus);
+  }
+  // Perubahan file dari luar (editor lain) ikut tampil di panel Tasks,
+  // kecuali yang baru saja ditulis agent/UI (sudah ada labelnya sendiri).
+  ctx.bus.subscribe((e) => {
+    if (e.type !== "file.changed" || e.source !== "external") return;
+    const act = ctx.agentStatus.snapshot().activity;
+    if (act && act.label.includes(e.path) && Date.now() - Date.parse(act.at) < 3000) return;
+    ctx.agentStatus.setActivity(`File berubah: ${e.path} (eksternal)`, "watcher", "external");
+  });
+  const tunnelMode = opts.tunnel ?? projectConfig.tunnel?.mode ?? "off";
+  if (tunnelMode !== "off") {
+    ctx.tunnel.start({ mode: tunnelMode, port: actualPort, name: opts.tunnelName ?? projectConfig.tunnel?.name ?? "devbridge", hostname: opts.hostname ?? projectConfig.tunnel?.hostname });
+  }
+  // Baseline panel Perubahan diambil di awal sesi (mode non-git); mode git tidak membutuhkannya.
+  void ctx.changes.captureBaseline().catch(() => {});
+  ctx.activity.record({ source: "system", tool: "server.start", argsSummary: root, ok: true, durationMs: 0 });
+  logger.info({ root, port: actualPort, tunnel: tunnelMode }, "DevBridge berjalan");
+  const started: StartedDevBridge = {
+    ctx, app, server, port: actualPort, launchKey,
+    close: async () => {
+      ctx.tunnel.stop(); // SIGTERM lalu SIGKILL otomatis bila cloudflared membandel
+      ctx.tasks.cancelAll();
+      try {
+        await Promise.race([
+          ctx.watcher?.close() ?? Promise.resolve(),
+          new Promise((r) => setTimeout(r, 2000).unref?.()),
+        ]);
+      } catch { /* abaikan */ }
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        server.close(() => finish());
+        // KUNCI perbaikan hang: server.close() menunggu SEMUA koneksi selesai —
+        // koneksi SSE /api/events dari browser tidak pernah selesai sendiri.
+        // closeAllConnections memutusnya sehingga callback close benar-benar terpanggil.
+        (server as any).closeAllConnections?.();
+        setTimeout(finish, 3000).unref?.();
+      });
+    },
+  };
+  // Default shutdown UI = close saja (CLI menimpanya dengan close + process.exit).
+  ctx.onShutdownRequest = () => {
+    void started.close();
+  };
+  return started;
+}

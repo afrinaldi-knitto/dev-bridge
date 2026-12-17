@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+*.tsbuildinfo
+
+# runtime / local state
+.devbridge/
+logs/
+*.log
+.env
+.env.*
+
+# test & coverage
+coverage/
+
+# bundle / arsip hasil build
+*.zip
+
+# OS & editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

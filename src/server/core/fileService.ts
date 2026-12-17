@@ -1,0 +1,657 @@
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { appendFile, copyFile, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from "node:fs/promises";
+import path from "node:path";
+import ignorePkg from "ignore";
+
+// `ignore` memakai export gaya CJS; normalisasi agar aman di ESM/NodeNext.
+const ignore: any = (ignorePkg as any)?.default ?? (ignorePkg as any);
+import { atomicWrite } from "./atomicWrite.js";
+import type { CheckpointStore } from "./checkpoint.js";
+import { GuardError, ToolError, isDenied, isWriteDenied, matchGlob, relPosix, resolveSafeDetailed } from "./pathGuard.js";
+import { detectBom, detectEol, normalizeEol, restoreEol, sha256 } from "./versioning.js";
+import type { EventBus } from "../util/eventBus.js";
+
+export interface Limits {
+  maxReadBytes: number;
+  maxOutputBytes: number;
+  maxWriteBytes: number;
+  maxBinaryBytes: number;
+  maxChunkBytes: number;
+}
+
+export interface ReadResult {
+  path: string;
+  content: string;
+  version: string;
+  totalLines: number;
+  truncated: boolean;
+}
+
+const SKIP_DIRS = new Set([".git", "node_modules", ".devbridge", "dist"]);
+
+const UPLOAD_TTL_MS = 60 * 60 * 1000;
+
+interface BinaryUploadSession {
+  id: string;
+  targetAbs: string;
+  targetRel: string;
+  stagingAbs: string;
+  expectedSha256?: string;
+  totalBytes?: number;
+  receivedBytes: number;
+  chunks: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** Decode base64 (standar atau URL-safe, boleh berisi whitespace) dengan validasi ketat. */
+export function decodeBase64Strict(input: string, maxDecodedBytes: number): Buffer {
+  const clean = input.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean) || clean.length % 4 === 1) {
+    throw new ToolError("TOO_LARGE", "content_base64 bukan base64 yang valid", { hint: "Kirim base64 standar; jangan sertakan prefix data: URI." });
+  }
+  const padded = clean + "=".repeat((4 - (clean.length % 4)) % 4);
+  const buf = Buffer.from(padded, "base64");
+  if (buf.length > maxDecodedBytes) {
+    throw new ToolError("TOO_LARGE", `chunk ter-decode ${buf.length} byte melebihi batas ${maxDecodedBytes} byte`, { hint: "Perkecil ukuran chunk (disarankan ≤512KB ter-decode per panggilan) atau naikkan limits.maxChunkBytes." });
+  }
+  return buf;
+}
+
+const MIME_BY_EXT: Record<string, string> = {
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", avif: "image/avif", svg: "image/svg+xml",
+  wav: "audio/wav", mp3: "audio/mpeg", ogg: "audio/ogg", m4a: "audio/mp4", flac: "audio/flac",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mkv: "video/x-matroska",
+  pdf: "application/pdf", zip: "application/zip", json: "application/json",
+};
+
+export function guessMime(relPath: string): string {
+  const ext = relPath.split(".").pop()?.toLowerCase() ?? "";
+  return MIME_BY_EXT[ext] ?? "application/octet-stream";
+}
+
+async function streamSha256(absPath: string): Promise<string> {
+  const h = createHash("sha256");
+  await new Promise<void>((resolve, reject) => {
+    const s = createReadStream(absPath);
+    s.on("data", (d) => h.update(d as Buffer));
+    s.on("error", reject);
+    s.on("end", () => resolve());
+  });
+  return h.digest("hex");
+}
+
+export class FileService {
+  constructor(
+    readonly root: string,
+    // autoCheckpoint=false (DEFAULT): mutasi langsung ke file sasaran — tanpa
+    // menyalin backup dulu. Backup server-side sendiri nol token (isinya tidak
+    // pernah dikirim ke LLM), tetapi mode langsung menghilangkan langkah perantara
+    // dan id checkpoint dari respons. Nyalakan true bila ingin rollback otomatis.
+    private opts: { limits: Limits; denylist: string[]; checkpoints: CheckpointStore; bus: EventBus; autoCheckpoint?: boolean },
+  ) {}
+  /** Backup hanya bila autoCheckpoint aktif; selain itu edit langsung, checkpointId=null. */
+  private async maybeCheckpoint(rel: string, abs: string): Promise<string | null> {
+    if (!this.opts.autoCheckpoint) return null;
+    return this.opts.checkpoints.ensureSessionCheckpoint(rel, abs);
+  }
+  get limits() {
+    return this.opts.limits;
+  }
+  get denylist() {
+    return this.opts.denylist;
+  }
+
+  private async safe(p: string) {
+    const { abs, realRoot } = await resolveSafeDetailed(this.root, p, this.denylist);
+    // Cache realRoot bentuk-panjang dari resolveSafe: di Windows root yang
+    // diberikan bisa berform 8.3 pendek (FRONTE~1) sementara abs berform
+    // panjang — rel() harus membandingkan apel dengan apel.
+    if (!this._realRoot) this._realRoot = realRoot;
+    return abs;
+  }
+  private _realRoot: string | null = null;
+  private rel(abs: string) {
+    return relPosix(this._realRoot ?? this.root, abs);
+  }
+  private assertWritable(rel: string) {
+    if (isWriteDenied(rel)) throw new ToolError("DENIED_PATH", `penulisan ke ${rel} dilarang`);
+  }
+  private emit(rel: string, version?: string, source: "agent" | "ui" | "external" = "agent") {
+    this.opts.bus.emitEvent({ type: "file.changed", path: rel, version, source });
+  }
+
+  async read(userPath: string, startLine?: number, endLine?: number, source: "agent" | "ui" = "agent", maxChars?: number): Promise<ReadResult> {
+    void source;
+    const abs = await this.safe(userPath);
+    let raw: string;
+    try {
+      raw = await readFile(abs, "utf8");
+    } catch (e: any) {
+      if (e?.code === "ENOENT") throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${userPath}`);
+      throw e;
+    }
+    const version = sha256(raw);
+    const lines = raw.split("\n");
+    const totalLines = lines.length;
+    let content = raw;
+    let truncated = false;
+    if (startLine !== undefined || endLine !== undefined) {
+      const s = Math.max(1, startLine ?? 1);
+      const e = Math.min(totalLines, endLine ?? totalLines);
+      content = lines.slice(s - 1, e).join("\n");
+    } else if (maxChars !== undefined && content.length > maxChars) {
+      // Batas eksplisit dari agent: hemat token, file utuh tetap bisa dibaca per rentang baris.
+      content = content.slice(0, maxChars);
+      truncated = true;
+    } else if (Buffer.byteLength(raw, "utf8") > this.limits.maxReadBytes) {
+      content = raw.slice(0, this.limits.maxReadBytes);
+      truncated = true;
+    }
+    return { path: this.rel(abs), content, version, totalLines, truncated };
+  }
+
+  async write(
+    userPath: string,
+    content: string,
+    expectedVersion?: string,
+    createOnly = false,
+    source: "agent" | "ui" = "agent",
+  ): Promise<{ path: string; version: string; checkpointId: string | null; created: boolean }> {
+    if (Buffer.byteLength(content, "utf8") > this.limits.maxWriteBytes)
+      throw new ToolError("TOO_LARGE", `konten melebihi batas ${this.limits.maxWriteBytes} byte`);
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    let existing: string | null = null;
+    try {
+      existing = await readFile(abs, "utf8");
+    } catch (e: any) {
+      if (e?.code !== "ENOENT") throw e;
+    }
+    if (createOnly && existing !== null) throw new ToolError("VERSION_CONFLICT", `file sudah ada: ${rel}`, { hint: "Gunakan create_only=false atau str_replace." });
+    if (expectedVersion && existing !== null && sha256(existing) !== expectedVersion)
+      throw new ToolError("VERSION_CONFLICT", `versi file berubah sejak dibaca: ${rel}`, { currentVersion: sha256(existing), hint: "read_file ulang, lalu kirim expected_version terbaru." });
+    if (expectedVersion && existing === null)
+      throw new ToolError("NOT_FOUND", `file tidak ada untuk expected_version: ${rel}`);
+    const checkpointId = await this.maybeCheckpoint(rel, abs);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await atomicWrite(abs, content);
+    const version = sha256(content);
+    this.emit(rel, version, source);
+    return { path: rel, version, checkpointId, created: existing === null };
+  }
+
+  async strReplace(
+    userPath: string,
+    oldStr: string,
+    newStr: string,
+    expectedVersion?: string,
+    source: "agent" | "ui" = "agent",
+  ): Promise<{ path: string; version: string; checkpointId: string | null }> {
+    if (!oldStr) throw new ToolError("NO_MATCH", "old_str kosong");
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    let raw: string;
+    try {
+      raw = await readFile(abs, "utf8");
+    } catch (e: any) {
+      if (e?.code === "ENOENT") throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${rel}`);
+      throw e;
+    }
+    const curVersion = sha256(raw);
+    if (expectedVersion && curVersion !== expectedVersion)
+      throw new ToolError("VERSION_CONFLICT", `versi file berubah sejak dibaca: ${rel}`, { currentVersion: curVersion, hint: "read_file ulang, lalu kirim expected_version terbaru." });
+    const eol = detectEol(raw);
+    const bom = detectBom(raw);
+    const norm = normalizeEol(raw);
+    const needle = normalizeEol(oldStr);
+    const repl = normalizeEol(newStr);
+    const idx: number[] = [];
+    for (let i = norm.indexOf(needle); i !== -1; i = norm.indexOf(needle, i + needle.length)) idx.push(i);
+    if (idx.length === 0)
+      throw new ToolError("NO_MATCH", `old_str tidak ditemukan di ${rel}`, { hint: "read_file ulang dan salin teks persis, termasuk indentasi." });
+    if (idx.length > 1)
+      throw new ToolError("AMBIGUOUS_MATCH", `old_str muncul ${idx.length} kali di ${rel}`, {
+        matches: idx.map((i) => ({ line: norm.slice(0, i).split("\n").length })),
+        hint: "Tambahkan beberapa baris konteks di sekitar old_str agar unik.",
+      });
+    const out = norm.slice(0, idx[0]!) + repl + norm.slice(idx[0]! + needle.length);
+    const final = restoreEol(out, eol, bom);
+    if (Buffer.byteLength(final, "utf8") > this.limits.maxWriteBytes) throw new ToolError("TOO_LARGE", "hasil edit melebihi batas ukuran tulis");
+    const checkpointId = await this.maybeCheckpoint(rel, abs);
+    await atomicWrite(abs, final);
+    const version = sha256(final);
+    this.emit(rel, version, source);
+    return { path: rel, version, checkpointId };
+  }
+
+  // ----------------------------- BINER -----------------------------
+  // Aset dari chat (gambar Nano Banana, audio Speech/Lyria, video) masuk sebagai
+  // base64. File kecil: writeBinary sekali jalan. File besar: upload bertahap
+  // begin -> append(chunks) -> commit, staging di .devbridge/uploads (server-side).
+
+  private uploads = new Map<string, BinaryUploadSession>();
+
+  private stagingPath(id: string) {
+    return path.join(this.root, ".devbridge", "uploads", `${id}.part`);
+  }
+  private async pruneUploads() {
+    const now = Date.now();
+    for (const [id, s] of this.uploads) {
+      if (s.expiresAt < now) {
+        this.uploads.delete(id);
+        try {
+          await unlink(s.stagingAbs);
+        } catch {
+          /* abaikan */
+        }
+      }
+    }
+  }
+  private getUpload(id: string): BinaryUploadSession {
+    const s = this.uploads.get(id);
+    if (!s) throw new ToolError("NOT_FOUND", `upload tidak ditemukan (mungkin kedaluwarsa): ${id}`, { hint: "Mulai ulang dengan begin_binary_upload." });
+    if (s.expiresAt < Date.now()) {
+      this.uploads.delete(id);
+      void unlink(s.stagingAbs).catch(() => {});
+      throw new ToolError("NOT_FOUND", `upload kedaluwarsa: ${id}`, { hint: "Mulai ulang dengan begin_binary_upload." });
+    }
+    return s;
+  }
+
+  async writeBinary(
+    userPath: string,
+    contentBase64: string,
+    opts: { expectedSha256?: string; createOnly?: boolean; source?: "agent" | "ui" } = {},
+  ): Promise<{ path: string; sha256: string; bytes: number; checkpointId: string | null }> {
+    const buf = decodeBase64Strict(contentBase64, this.limits.maxBinaryBytes);
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    let exists = false;
+    try {
+      await stat(abs);
+      exists = true;
+    } catch {
+      exists = false;
+    }
+    if (opts.createOnly && exists) throw new ToolError("VERSION_CONFLICT", `file sudah ada: ${rel}`, { hint: "Gunakan create_only=false untuk menimpa, atau pilih path lain." });
+    if (opts.expectedSha256) {
+      if (!exists) throw new ToolError("NOT_FOUND", `file tidak ada untuk expected_sha256: ${rel}`);
+      const cur = await streamSha256(abs);
+      if (cur !== opts.expectedSha256) throw new ToolError("VERSION_CONFLICT", `isi file berubah sejak dibaca: ${rel}`, { currentSha256: cur, hint: "read_binary_file/get_file_info ulang, lalu kirim hash terbaru." });
+    }
+    const checkpointId = await this.maybeCheckpoint(rel, abs);
+    await mkdir(path.dirname(abs), { recursive: true });
+    await atomicWrite(abs, buf);
+    const sha = sha256(buf);
+    this.emit(rel, sha, opts.source ?? "agent");
+    return { path: rel, sha256: sha, bytes: buf.length, checkpointId };
+  }
+
+  async beginBinaryUpload(
+    userPath: string,
+    opts: { totalBytes?: number; sha256?: string } = {},
+  ): Promise<{ upload_id: string; path: string; max_chunk_bytes: number; expires_at: string }> {
+    if (opts.totalBytes !== undefined && opts.totalBytes > this.limits.maxBinaryBytes) {
+      throw new ToolError("TOO_LARGE", `total_bytes ${opts.totalBytes} melebihi batas limits.maxBinaryBytes (${this.limits.maxBinaryBytes})`, { hint: "Naikkan limits.maxBinaryBytes di devbridge.config.json, atau kompres/pecah asetnya." });
+    }
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    await this.pruneUploads();
+    const id = randomUUID();
+    const stagingAbs = this.stagingPath(id);
+    await mkdir(path.dirname(stagingAbs), { recursive: true });
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(stagingAbs, Buffer.alloc(0));
+    const now = Date.now();
+    this.uploads.set(id, {
+      id, targetAbs: abs, targetRel: rel, stagingAbs,
+      expectedSha256: opts.sha256, totalBytes: opts.totalBytes,
+      receivedBytes: 0, chunks: 0, createdAt: now, expiresAt: now + UPLOAD_TTL_MS,
+    });
+    return { upload_id: id, path: rel, max_chunk_bytes: this.limits.maxChunkBytes, expires_at: new Date(now + UPLOAD_TTL_MS).toISOString() };
+  }
+
+  async appendBinaryChunk(
+    uploadId: string,
+    contentBase64: string,
+    index?: number,
+  ): Promise<{ upload_id: string; received_bytes: number; chunks: number; next_index: number }> {
+    const s = this.getUpload(uploadId);
+    if (index !== undefined && index !== s.chunks) {
+      throw new ToolError("CHUNK_OUT_OF_ORDER", `chunk tidak urut: diterima index ${index}, server menunggu ${s.chunks}`, { expectedIndex: s.chunks, receivedBytes: s.receivedBytes, hint: "Kirim chunk berikutnya dengan index=next_index dari respons sebelumnya." });
+    }
+    const buf = decodeBase64Strict(contentBase64, this.limits.maxChunkBytes);
+    if (s.receivedBytes + buf.length > this.limits.maxBinaryBytes) {
+      throw new ToolError("TOO_LARGE", `total upload akan melebihi limits.maxBinaryBytes (${this.limits.maxBinaryBytes} byte)`, { hint: "Naikkan limits.maxBinaryBytes di devbridge.config.json." });
+    }
+    await appendFile(s.stagingAbs, buf);
+    s.receivedBytes += buf.length;
+    s.chunks += 1;
+    s.expiresAt = Date.now() + UPLOAD_TTL_MS; // aktivitas memperpanjang sesi
+    return { upload_id: s.id, received_bytes: s.receivedBytes, chunks: s.chunks, next_index: s.chunks };
+  }
+
+  async getBinaryUploadStatus(uploadId: string) {
+    const s = this.getUpload(uploadId);
+    return {
+      upload_id: s.id, path: s.targetRel, received_bytes: s.receivedBytes, chunks: s.chunks,
+      next_index: s.chunks, total_bytes: s.totalBytes ?? null, expected_sha256: s.expectedSha256 ?? null,
+      expires_at: new Date(s.expiresAt).toISOString(),
+    };
+  }
+
+  async abortBinaryUpload(uploadId: string, source: "agent" | "ui" = "agent"): Promise<{ upload_id: string; aborted: boolean }> {
+    void source;
+    const s = this.uploads.get(uploadId);
+    if (!s) return { upload_id: uploadId, aborted: false };
+    this.uploads.delete(uploadId);
+    try {
+      await unlink(s.stagingAbs);
+    } catch {
+      /* abaikan */
+    }
+    return { upload_id: uploadId, aborted: true };
+  }
+
+  async commitBinaryUpload(
+    uploadId: string,
+    opts: { sha256?: string; source?: "agent" | "ui" } = {},
+  ): Promise<{ path: string; sha256: string; bytes: number; checkpointId: string | null }> {
+    const s = this.getUpload(uploadId);
+    if (s.totalBytes !== undefined && s.receivedBytes !== s.totalBytes) {
+      throw new ToolError("TOO_LARGE", `byte diterima ${s.receivedBytes} ≠ total_bytes ${s.totalBytes}`, { receivedBytes: s.receivedBytes, hint: "Lanjutkan append_binary_chunk sampai received_bytes = total_bytes." });
+    }
+    const actual = await streamSha256(s.stagingAbs);
+    const expected = opts.sha256 ?? s.expectedSha256;
+    if (expected && expected !== actual) {
+      throw new ToolError("VERSION_CONFLICT", "sha256 hasil upload tidak cocok dengan yang diharapkan", { actualSha256: actual, expectedSha256: expected, receivedBytes: s.receivedBytes, hint: "Chunk mungkin hilang/tertukar. Periksa status upload, abort, lalu upload ulang." });
+    }
+    const checkpointId = await this.maybeCheckpoint(s.targetRel, s.targetAbs);
+    await mkdir(path.dirname(s.targetAbs), { recursive: true });
+    await rename(s.stagingAbs, s.targetAbs);
+    this.uploads.delete(s.id);
+    this.emit(s.targetRel, actual, opts.source ?? "agent");
+    return { path: s.targetRel, sha256: actual, bytes: s.receivedBytes, checkpointId };
+  }
+
+  async readBinary(userPath: string, offset = 0, maxBytes?: number): Promise<{
+    path: string; content_base64: string; total_bytes: number; offset: number;
+    returned_bytes: number; next_offset: number; truncated: boolean; window_sha256: string; mime: string;
+  }> {
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    let total: number;
+    try {
+      total = (await stat(abs)).size;
+    } catch {
+      throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${rel}`);
+    }
+    const want = Math.max(0, Math.min(maxBytes ?? 262_144, this.limits.maxChunkBytes));
+    const start = Math.max(0, Math.min(offset, total));
+    const len = Math.min(want, total - start);
+    const buf = Buffer.alloc(len);
+    if (len > 0) {
+      const fh = await open(abs, "r");
+      try {
+        await fh.read(buf, 0, len, start);
+      } finally {
+        await fh.close();
+      }
+    }
+    return {
+      path: rel, content_base64: buf.toString("base64"), total_bytes: total,
+      offset: start, returned_bytes: len, next_offset: start + len,
+      truncated: start + len < total, window_sha256: sha256(buf), mime: guessMime(rel),
+    };
+  }
+
+  async getFileInfo(userPath: string): Promise<{ path: string; bytes: number; sha256: string; modified_at: string; mime: string; is_text_like: boolean }> {
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    let st;
+    try {
+      st = await stat(abs);
+    } catch {
+      throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${rel}`);
+    }
+    if (st.isDirectory()) throw new ToolError("DENIED_PATH", `path adalah direktori: ${rel}`, { hint: "Gunakan list_files untuk melihat isinya." });
+    const textLike = ["ts", "tsx", "js", "jsx", "json", "md", "txt", "css", "html", "py", "yml", "yaml", "toml", "csv"].includes(rel.split(".").pop()?.toLowerCase() ?? "");
+    return { path: rel, bytes: st.size, sha256: await streamSha256(abs), modified_at: st.mtime.toISOString(), mime: guessMime(rel), is_text_like: textLike };
+  }
+
+  async makeDir(userPath: string, source: "agent" | "ui" = "agent") {
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    await this.maybeCheckpoint(rel, abs);
+    await mkdir(abs, { recursive: true });
+    this.emit(rel, undefined, source);
+    return { path: rel, created: true };
+  }
+
+  async move(from: string, to: string, source: "agent" | "ui" = "agent") {
+    const absFrom = await this.safe(from);
+    const absTo = await this.safe(to);
+    const relFrom = this.rel(absFrom);
+    const relTo = this.rel(absTo);
+    this.assertWritable(relFrom);
+    this.assertWritable(relTo);
+    try {
+      await stat(absTo);
+      throw new ToolError("VERSION_CONFLICT", `tujuan sudah ada: ${relTo}`, { hint: "Pilih nama tujuan lain; menimpa butuh persetujuan eksplisit di UI." });
+    } catch (e: any) {
+      if (e instanceof ToolError) throw e;
+      if (e?.code !== "ENOENT") throw e;
+    }
+    await this.maybeCheckpoint(relFrom, absFrom);
+    await mkdir(path.dirname(absTo), { recursive: true });
+    await rename(absFrom, absTo);
+    this.emit(relFrom, undefined, source);
+    this.emit(relTo, undefined, source);
+    return { from: relFrom, to: relTo };
+  }
+
+  /**
+   * Hapus. Default: SATU rename server-side ke trash (langsung dari sudut pandang
+   * agent — satu panggilan, nol token isi file) sehingga masih bisa dipulihkan.
+   * permanent=true: hapus langsung dari disk, tanpa trash/backup sama sekali.
+   */
+  async deletePath(userPath: string, recursive = false, source: "agent" | "ui" = "agent", permanent = false) {
+    const abs = await this.safe(userPath);
+    const rel = this.rel(abs);
+    this.assertWritable(rel);
+    if (!rel) throw new ToolError("DENIED_PATH", "tidak boleh menghapus root");
+    let st;
+    try {
+      st = await stat(abs);
+    } catch {
+      throw new ToolError("NOT_FOUND", `path tidak ditemukan: ${rel}`);
+    }
+    if (st.isDirectory() && !recursive) throw new ToolError("DENIED_PATH", `path adalah direktori; kirim recursive=true untuk menghapus: ${rel}`);
+    if (permanent) {
+      await this.maybeCheckpoint(rel, abs);
+      const { rm } = await import("node:fs/promises");
+      await rm(abs, { recursive: st.isDirectory(), force: true });
+      this.emit(rel, undefined, source);
+      return { path: rel, deleted: true as const };
+    }
+    await this.maybeCheckpoint(rel, abs);
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    const trashRel = `.devbridge/trash/${ts}/${rel}`;
+    const trashAbs = path.join(this.root, ...trashRel.split("/"));
+    await mkdir(path.dirname(trashAbs), { recursive: true });
+    await rename(abs, trashAbs);
+    await this.opts.checkpoints.noteDeleted(rel, trashRel);
+    this.emit(rel, undefined, source);
+    return { path: rel, trashedTo: trashRel };
+  }
+
+  private async gitignoreFilter(): Promise<(rel: string, isDir: boolean) => boolean> {
+    let ig: ReturnType<typeof ignore> | null = null;
+    try {
+      const raw = await readFile(path.join(this.root, ".gitignore"), "utf8");
+      ig = ignore().add(raw);
+    } catch {
+      ig = null;
+    }
+    return (rel, isDir) => {
+      if (!rel) return false;
+      const parts = rel.split("/");
+      if (parts.some((p) => SKIP_DIRS.has(p))) return true;
+      if (isDenied(rel, this.denylist)) return true;
+      if (ig && ig.ignores(isDir ? `${rel}/` : rel)) return true;
+      return false;
+    };
+  }
+
+  async tree(userPath = "", depth = 3, glob?: string): Promise<unknown> {
+    const baseAbs = await this.safe(userPath || ".");
+    const shouldSkip = await this.gitignoreFilter();
+    const walk = async (dir: string, d: number): Promise<unknown> => {
+      const rel = this.rel(dir);
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return { path: rel || ".", error: "tidak dapat dibaca" };
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      const children: unknown[] = [];
+      for (const e of entries) {
+        const childAbs = path.join(dir, e.name);
+        const childRel = this.rel(childAbs);
+        if (shouldSkip(childRel, e.isDirectory())) continue;
+        if (glob && !e.isDirectory() && !matchGlob(glob, childRel) && !matchGlob(glob, e.name)) continue;
+        if (e.isDirectory()) {
+          children.push(d < depth ? { name: e.name, path: childRel, type: "dir", children: await walk(childAbs, d + 1) } : { name: e.name, path: childRel, type: "dir" });
+        } else {
+          children.push({ name: e.name, path: childRel, type: "file" });
+        }
+      }
+      return children;
+    };
+    if (userPath) {
+      try {
+        const st = await stat(baseAbs);
+        if (!st.isDirectory()) return { path: this.rel(baseAbs), type: "file" };
+      } catch {
+        throw new ToolError("NOT_FOUND", `path tidak ditemukan: ${userPath}`);
+      }
+    }
+    return { path: userPath || ".", children: await walk(baseAbs, 1) };
+  }
+
+  async listFlat(userPath = "", depth = 6): Promise<string[]> {
+    const baseAbs = await this.safe(userPath || ".");
+    const shouldSkip = await this.gitignoreFilter();
+    const out: string[] = [];
+    const walk = async (dir: string, d: number) => {
+      if (d > depth) return;
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        const abs = path.join(dir, e.name);
+        const rel = this.rel(abs);
+        if (shouldSkip(rel, e.isDirectory())) continue;
+        if (e.isDirectory()) await walk(abs, d + 1);
+        else out.push(rel);
+      }
+    };
+    await walk(baseAbs, 1);
+    return out.sort();
+  }
+
+  async search(query: string, opts: { path?: string; glob?: string; regex?: boolean; maxResults?: number } = {}): Promise<unknown[]> {
+    const max = Math.min(opts.maxResults ?? 50, 500);
+    const baseAbs = await this.safe(opts.path ?? ".");
+    // Jalur cepat: ripgrep bila tersedia.
+    const rgResults = await this.searchWithRipgrep(query, baseAbs, opts);
+    if (rgResults) return rgResults.slice(0, max);
+    // Fallback JS murni.
+    const files = await this.listFlat(opts.path ?? "", 12);
+    const results: unknown[] = [];
+    const re = opts.regex ? safeRegex(query) : null;
+    for (const rel of files) {
+      if (opts.glob && !matchGlob(opts.glob, rel)) continue;
+      if (results.length >= max) break;
+      let raw: string;
+      try {
+        raw = await readFile(path.join(this.root, ...rel.split("/")), "utf8");
+      } catch {
+        continue;
+      }
+      if (raw.includes("\0")) continue;
+      const lines = raw.split("\n");
+      lines.forEach((text, i) => {
+        if (results.length >= max) return;
+        const hit = re ? re.test(text) : text.includes(query);
+        if (hit) results.push({ path: rel, line: i + 1, text: text.trim().slice(0, 200) });
+      });
+    }
+    return results;
+  }
+
+  private searchWithRipgrep(query: string, baseAbs: string, opts: { glob?: string; regex?: boolean; maxResults?: number }): Promise<unknown[] | null> {
+    return new Promise((resolve) => {
+      const args = ["--json", "-n", "--max-count", "200"];
+      if (opts.glob) args.push("--glob", opts.glob);
+      if (!opts.regex) args.push("--fixed-strings");
+      args.push("--", query, baseAbs);
+      const exe = process.platform === "win32" ? "rg.exe" : "rg";
+      const child = spawn(exe, args, { cwd: this.root, shell: false });
+      let out = "";
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          try { child.kill(); } catch { /* abaikan */ }
+          resolve(null);
+        }
+      }, 10_000);
+      child.stdout.on("data", (d) => (out += d));
+      child.on("error", () => {
+        if (!done) { done = true; clearTimeout(timer); resolve(null); }
+      });
+      child.on("close", (code) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (code !== 0 && code !== 1) return resolve(null); // 1 = tidak ada match (tetap pakai hasil kosong di bawah)
+        const results: unknown[] = [];
+        for (const line of out.split("\n")) {
+          if (!line.trim()) continue;
+          try {
+            const j = JSON.parse(line);
+            if (j.type === "match") {
+              const abs: string = j.data.path.text;
+              results.push({ path: this.rel(abs), line: j.data.line_number, text: String(j.data.lines.text).trim().slice(0, 200) });
+              if (results.length >= (opts.maxResults ?? 50)) break;
+            }
+          } catch { /* lewati baris rusak */ }
+        }
+        // Buang hasil di direktori terlarang/denylist yang mungkin lolos dari rg.
+        resolve(results.filter((r: any) => !isDenied(r.path, this.denylist) && !r.path.split("/").some((p: string) => SKIP_DIRS.has(p))));
+      });
+    });
+  }
+}
+
+function safeRegex(q: string): RegExp {
+  try {
+    return new RegExp(q);
+  } catch (e: any) {
+    throw new ToolError("NO_MATCH", `regex tidak valid: ${e?.message ?? q}`);
+  }
+}
+
+export { GuardError };
+export async function copyBackup(src: string, dest: string) {
+  await mkdir(path.dirname(dest), { recursive: true });
+  await copyFile(src, dest);
+}

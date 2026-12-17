@@ -1,0 +1,292 @@
+# DevBridge
+
+> **Chat = otak, DevBridge = tangan, mesin lokalmu = tempat eksekusi.**
+>
+> MCP server lokal + Web UI yang mengekspos satu folder project ke Claude/Gemini lewat Cloudflare Tunnel: agent bisa membaca/menulis/menghapus file, menjalankan perintah terminal, dan memantau hasilnya. Hanya `/mcp` (+ `/oauth/*` & `/.well-known` untuk Gemini) yang terekspos; UI hanya di `127.0.0.1`.
+
+Dokumen ini ditulis agar **agent bisa mengeksekusinya sendiri**: setiap langkah berisi perintah persis, hasil yang diharapkan, dan cabang bila gagal. Langkah yang hanya bisa dilakukan manusia ditandai **[MANUSIA]**.
+
+---
+
+## TL;DR untuk agent
+
+Jalankan berurutan. Jangan bertanya ke user kecuali langkahnya ditandai **[MANUSIA]**.
+
+1. `git clone https://github.com/afrinaldi-knitto/video-generator.git`
+2. `cd video-generator\devbridge`
+3. `npm install` → harus selesai tanpa error
+4. `npm run build` → harus exit 0
+5. `node bin/devbridge.js doctor` → node/git/cloudflared harus `✓` (rg opsional)
+6. `node bin/devbridge.js start --root <FOLDER-PROJECT> --port 7777 --tunnel quick --open`
+7. Baca output: ada baris `UI (lokal) : http://127.0.0.1:7777/?k=…`, `MCP (lokal) : …/mcp`, dan `Token MCP : …`
+8. **[MANUSIA]** buka URL UI itu di browser, lalu sambungkan Claude/Gemini (bagian [Menghubungkan chat](#3-menghubungkan-chat-ke-project))
+9. Verifikasi: tombol **Test** di kartu Koneksi, atau `npx @modelcontextprotocol/inspector`
+10. Selesai: agent bisa langsung dipakai dari chat.
+
+Bila `cloudflared` belum ada: pasang dulu (langkah 0), lalu ulangi dari langkah 4.
+
+---
+
+## 0. Prasyarat
+
+| Kebutuhan | Wajib | Cek |
+|---|---|---|
+| Node.js ≥ 20 | ya | `node -v` |
+| git | ya | `git --version` |
+| cloudflared | ya untuk tunnel | `cloudflared --version` |
+| ripgrep (`rg`) | opsional | `rg --version` |
+
+```powershell
+# Windows
+winget install --id Cloudflare.cloudflared
+# macOS
+brew install cloudflared
+# Linux: ikuti paket resmi Cloudflare (github.com/cloudflare/cloudflared/releases)
+```
+
+Windows: gunakan **PowerShell**. Semua perintah di bawah juga bekerja di macOS/Linux dengan penyesuaian path.
+
+---
+
+## 1. Clone & install
+
+```powershell
+git clone https://github.com/afrinaldi-knitto/video-generator.git
+cd video-generator\devbridge
+npm install
+npm run build
+node bin/devbridge.js doctor
+```
+
+DevBridge ada di subfolder `devbridge/` pada repo `video-generator`.
+
+Hasil `doctor` yang diharapkan:
+
+```text
+node        : v24.x ✓
+git         : ✓ git version ...
+cloudflared : ✓ ...
+ripgrep (rg): ✓ ... (opsional, fallback JS tersedia)
+```
+
+Bila `cloudflared` `✗`, pasang dulu lalu ulangi. Bila `npm run build` gagal, **jangan lanjut** — kirim pesan error lengkapnya ke user.
+
+---
+
+## 2. Menjalankan DevBridge
+
+```powershell
+node bin/devbridge.js start --root C:\path\ke\project --port 7777 --tunnel quick --open
+```
+
+Opsi penting:
+
+| Opsi | Arti |
+|---|---|
+| `--root <path>` | Folder project yang diekspos (wajib) |
+| `--port <n>` | Port lokal, default `7777` |
+| `--tunnel quick` | URL publik acak (`trycloudflare.com`), berubah tiap start |
+| `--tunnel named` | URL tetap; butuh `--name` + `--hostname` (bagian [Named Tunnel](#7-named-tunnel-url-tetap)) |
+| `--tunnel off` | Hanya lokal (untuk menguji UI) |
+| `--open` | Buka UI di browser |
+
+Output yang harus muncul:
+
+```text
+DevBridge siap.
+  Root        : C:\path\ke\project
+  UI (lokal)  : http://127.0.0.1:7777/?k=...
+  MCP (lokal) : http://127.0.0.1:7777/mcp
+  Token MCP   : ...   (mask: ...)
+```
+
+Biarkan terminal tetap terbuka. Berhenti kapan saja:
+
+- Tombol **⏻ Berhenti** di UI (mematikan tunnel + task + server), atau
+- `Ctrl+C` di terminal (tekanan kedua memaksa keluar bila buntu).
+
+> Port sudah dipakai? Jalankan dengan `--port 7788`, atau hentikan instance lama lebih dulu.
+
+---
+
+## 3. Menghubungkan chat ke project
+
+Semua data koneksi ada di UI lokal (kartu **Koneksi & Claude**) dan di layar **Hubungkan** (tombol di header / klik pill tunnel).
+
+### Claude
+
+1. Salin **URL MCP publik** (mis. `https://xxx.trycloudflare.com/mcp`) dan token (`node bin/devbridge.js token` atau tombol **Salin token**).
+2. Claude → **Customize → Connectors → Add custom connector**.
+3. Isi nama + URL MCP.
+4. **Request headers**: `Authorization: Bearer <token>`.
+5. Bila header ditolak, gunakan **secret-path**: `<url-publik>/mcp/<token>` tanpa header.
+6. Chat baru → aktifkan connector → coba: *"Panggil get_project_info lalu baca README.md."*
+7. Untuk hasil terbaik, tempel isi [docs/claude-instructions.md](docs/claude-instructions.md) ke Project instructions.
+
+### Gemini
+
+1. Gemini → **Settings → Connected Apps → Add a custom app**.
+2. Isi URL MCP saja (`https://xxx.trycloudflare.com/mcp`).
+3. **Kosongkan Client ID/Secret** — Gemini mendaftar sendiri (DCR).
+4. **[MANUSIA]** saat halaman persetujuan muncul, setujui permintaan di kartu **Persetujuan → OAuth Gemini** pada UI DevBridge lokal.
+5. Bila dialog Gemini meminta kredensial manual: `node bin/devbridge.js oauth` menampilkan Client ID/Secret statis.
+
+Panduan lengkap: [docs/gemini.md](docs/gemini.md).
+
+---
+
+## 4. Verifikasi koneksi
+
+Pilih salah satu:
+
+- UI → kartu **Koneksi & Claude** → tombol **Test** → harus tampil `✓ ... via tunnel`.
+- MCP Inspector:
+  ```powershell
+  npx @modelcontextprotocol/inspector
+  # Transport: Streamable HTTP
+  # URL: http://127.0.0.1:7777/mcp
+  # Header: Authorization: Bearer <token>
+  ```
+- Dari chat: *"Panggil get_project_info, lalu list_files."*
+
+Kalau berhasil, agent sudah bisa melakukan CRUD file dan menjalankan terminal.
+
+---
+
+## 5. Pemakaian sehari-hari
+
+Contoh perintah chat:
+
+- *"Baca generator/render.py, lalu perbaiki bug timeout-nya."*
+- *"Buat scripts/episode.json dengan isi …"*
+- *"Jalankan render video episode 1."* (agent memakai `run_command` / `run_shell`)
+- *"Cek perubahan yang kamu buat, lalu jalankan QC."*
+
+Kelompok tool MCP:
+
+| Kelompok | Contoh |
+|---|---|
+| Baca | `get_project_context`, `list_files`, `read_file`, `search`, `git_status`, `git_diff`, `get_activity_log` |
+| Mutasi file | `write_file`, `str_replace`, `make_dir`, `move_path`, `delete_path`, `git_checkpoint`, `git_restore` |
+| Eksekusi | `run_command` (argv, tanpa shell), `run_shell` (shell penuh), `run_task`, `get_task_output`, `cancel_task`, `register_task` |
+| Status agent | `set_agent_status` (label fase yang tampil di UI) |
+| Biner | `write_binary_file`, `begin_binary_upload` → `append_binary_chunk` → `commit_binary_upload`, `read_binary_file`, `get_file_info` |
+
+Panel UI:
+
+- **Kiri** — Explorer (pohon file) & Perubahan (dibuat/diubah/dihapus + statistik).
+- **Tengah** — Diff viewer & Editor file.
+- **Kanan** — Koneksi, Persetujuan (approval agent + OAuth), Agent, Aktivitas, Checkpoint.
+- **Bawah** — Terminal (output task) & Tasks (daftar task vertikal dengan status, durasi, exit, aksi).
+
+Mengganti project root atau mode tunnel: tombol **Hubungkan** → ubah → **Terapkan & mulai ulang**. DevBridge akan restart di port yang sama dengan kunci UI baru; tab dialihkan otomatis.
+
+---
+
+## 6. Konfigurasi
+
+### Per project: `devbridge.config.json` (opsional)
+
+Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
+
+```json
+{
+  "tasks": {
+    "render": { "cmd": "python", "args": ["generator/render.py"], "timeoutMs": 600000, "description": "Render video" }
+  },
+  "policy": { "run_shell": "ask", "delete_path": "ask" },
+  "limits": { "maxBinaryBytes": 524288000, "maxChunkBytes": 1048576 },
+  "autoCheckpoint": false,
+  "tunnel": { "mode": "quick" }
+}
+```
+
+- `tasks` — preset bernama untuk tombol UI / `run_task`.
+- `policy` — `allow` | `ask` | `deny` per tool. `ask` memunculkan permintaan di kartu Persetujuan.
+- `limits` — batas ukuran biner, chunk, output, dll.
+- Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`) dan dimuat ulang otomatis (live-reload).
+
+### Global: `~/.devbridge/`
+
+| File | Isi |
+|---|---|
+| `config.json` | `token` MCP, `oauthClientSecret` |
+| `oauth-clients.json` | client OAuth hasil DCR |
+| `oauth-tokens.json` | refresh token Gemini |
+
+Rotasi token: `node bin/devbridge.js token --rotate` (connector Claude harus diperbarui). Rotasi secret OAuth: `node bin/devbridge.js oauth --rotate-secret`.
+
+**Jangan commit atau bagikan folder `~/.devbridge/`.**
+
+---
+
+## 7. Named Tunnel (URL tetap)
+
+Quick Tunnel mengganti URL setiap start. Untuk pemakaian rutin pakai Named Tunnel:
+
+```powershell
+cloudflared tunnel login
+cloudflared tunnel create devbridge
+cloudflared tunnel route dns devbridge mcp.domainmu.com
+```
+
+Lalu jalankan:
+
+```powershell
+node bin/devbridge.js start --root C:\path\ke\project --tunnel named --name devbridge --hostname mcp.domainmu.com --open
+```
+
+DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|\.well-known)/`, sisanya 404) dan menjalankan cloudflared. Contoh config: [examples/cloudflared.config.yml](examples/cloudflared.config.yml). Detail: [docs/security.md](docs/security.md).
+
+---
+
+## 8. Keamanan
+
+- UI/API hanya bind `127.0.0.1` + launch key; tidak pernah terekspos lewat tunnel (`CF-*` → 404).
+- Token MCP bersifat rahasia. Jangan tempel di tempat publik.
+- **Kill switch** membekukan semua aksi agent (mutasi + eksekusi) tanpa mematikan UI; bisa dinyalakan/dimatikan.
+- Policy `ask` menahan aksi berisiko sampai kamu setujui di UI.
+- Semua aksi tercatat di Activity Log; checkpoint tersedia untuk rollback.
+
+Rincian model ancaman: [docs/security.md](docs/security.md).
+
+---
+
+## 9. Troubleshooting
+
+| Gejala | Penyebab / solusi |
+|---|---|
+| `EADDRINUSE` | Port dipakai instance lain. Pakai `--port 7788` atau hentikan yang lama (tombol ⏻ Berhenti). |
+| `unauthorized_local` | Buka UI dari URL berisi `?k=…` yang dicetak CLI, atau kirim header `x-devbridge-key`. |
+| URL Quick Tunnel berubah | Normal. Buat ulang connector dengan URL baru, atau pakai Named Tunnel. |
+| `cloudflared` tidak ditemukan | Pasang cloudflared lalu ulangi `doctor`. |
+| Gemini menolak header Authorization | Gunakan secret-path `<url>/mcp/<token>` tanpa header. |
+| OAuth Gemini menunggu terus | Setujui di kartu Persetujuan → OAuth Gemini pada UI lokal. |
+| Agent bilang daftar task kosong | Minta agent memakai `run_command`/`run_shell`, atau daftarkan preset via `register_task`. |
+| UI terlihat lama setelah build | Hard refresh browser (Ctrl+F5). Perubahan UI statis tidak butuh restart server. |
+| Perubahan server tidak aktif | Restart DevBridge setelah `npm run build`. |
+
+---
+
+## 10. Pengembangan
+
+```powershell
+npm run build       # tsc server -> dist/
+npm run typecheck
+npm test            # vitest (71 test)
+```
+
+Struktur: `src/server/{config,core,mcp,http,auth,tunnel,util}`, UI statis di `public/`, fixture di `test/fixtures/ts-sample`, contoh di `examples/`, dokumen di `docs/`.
+
+---
+
+## Checklist selesai untuk agent
+
+- [ ] `npm install` dan `npm run build` sukses
+- [ ] `node bin/devbridge.js doctor` tanpa `✗` wajib
+- [ ] server berjalan dan URL UI + token tercatat
+- [ ] connector Claude/Gemini terhubung (atau OAuth disetujui)
+- [ ] test koneksi/MCP inspector berhasil
+- [ ] panggilan `get_project_info` dari chat berhasil
+
+Itu tanda DevBridge siap dipakai di PC tersebut.

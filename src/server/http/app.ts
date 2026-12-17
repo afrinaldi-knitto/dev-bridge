@@ -1,0 +1,295 @@
+import { readFile, stat } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, openSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import express, { type Express, type Request, type Response } from "express";
+import { refreshProjectTasks, type Ctx } from "../context.js";
+import { GuardError, ToolError } from "../core/pathGuard.js";
+import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
+import { mountMcp } from "../mcp/route.js";
+import { mountOAuth, originOf } from "./oauthRoutes.js";
+import { cloudflaredVersion } from "../tunnel/cloudflaredLocator.js";
+import { localOnly } from "./localOnly.js";
+
+function sendError(res: Response, e: unknown) {
+  if (e instanceof ToolError || e instanceof GuardError) {
+    const code = e.code;
+    const status =
+      code === "NOT_FOUND" ? 404 :
+      code === "VERSION_CONFLICT" ? 409 :
+      code === "OUTSIDE_ROOT" || code === "DENIED_PATH" || code === "APPROVAL_DENIED" ? 403 :
+      code === "APPROVAL_TIMEOUT" ? 408 :
+      code === "TASK_NOT_ALLOWED" ? 403 :
+      422;
+    return res.status(status).json(e instanceof ToolError ? e.toJSON() : { error: code, message: e.message });
+  }
+  const msg = e instanceof Error ? e.message : String(e);
+  if ((e as any)?.code === "ENOENT") return res.status(404).json({ error: "NOT_FOUND", message: msg });
+  console.error(e);
+  return res.status(500).json({ error: "INTERNAL", message: msg });
+}
+
+const ah = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) => fn(req, res).catch((e) => sendError(res, e));
+
+export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express {
+  const app = express();
+  app.disable("x-powered-by");
+  app.set("trust proxy", true); // X-Forwarded-Proto dari Cloudflare Tunnel -> origin publik benar (https)
+
+  // /mcp dipasang PALING PERTAMA dengan bearer auth-nya sendiri (boleh lewat tunnel).
+  mountMcp(app, ctx);
+  // OAuth discovery/authorize/token juga harus bisa dijangkau klien cloud (Gemini)
+  // lewat tunnel; rute UI/API lain tetap diblokir localOnly di bawah.
+  mountOAuth(app, ctx);
+
+  app.use(localOnly({ port: ctx.port, launchKey: opts.launchKey }));
+  app.use(express.json({ limit: "4mb" }));
+
+  const recordUi = (tool: string, ok: boolean, started: number, error?: string) =>
+    ctx.activity.record({ source: "ui", tool, argsSummary: tool, ok, durationMs: Date.now() - started, error });
+
+  // ---- Project / files ----
+  app.get("/api/project", ah(async (_req, res) => {
+    await refreshProjectTasks(ctx);
+    let pkg: any = {};
+    try { pkg = JSON.parse(await readFile(path.join(ctx.root, "package.json"), "utf8")); } catch { /* non-node */ }
+    let tsconfig = false;
+    try { await stat(path.join(ctx.root, "tsconfig.json")); tsconfig = true; } catch { tsconfig = false; }
+    res.json({ root: ctx.root, name: pkg.name ?? path.basename(ctx.root), packageManager: await detectPackageManager(ctx.root), scripts: pkg.scripts ?? {}, tsconfig, git: await gitInfo(ctx.root), tasks: ctx.tasks.listTasks(), policy: ctx.policy.all(), killSwitch: ctx.policy.killSwitch, tunnel: ctx.tunnel.info() });
+  }));
+  app.get("/api/tree", ah(async (req, res) => res.json(await ctx.files.tree(String(req.query.path ?? ""), Number(req.query.depth ?? 3), req.query.glob ? String(req.query.glob) : undefined))));
+  app.get("/api/file", ah(async (req, res) => res.json(await ctx.files.read(String(req.query.path ?? ""), undefined, undefined, "ui"))));
+  app.put("/api/file", ah(async (req, res) => {
+    const t0 = Date.now();
+    ctx.agentStatus.setActivity(`Mengedit ${String(req.body.path)} (UI)`, "write_file", "ui");
+    try {
+      const r = await ctx.files.write(String(req.body.path), String(req.body.content ?? ""), req.body.expectedVersion, false, "ui");
+      recordUi("write_file(UI)", true, t0);
+      res.json(r);
+    } catch (e) { recordUi("write_file(UI)", false, t0, (e as any)?.code); throw e; }
+  }));
+  app.post("/api/fs/mkdir", ah(async (req, res) => res.json(await ctx.files.makeDir(String(req.body.path), "ui"))));
+  app.post("/api/fs/move", ah(async (req, res) => res.json(await ctx.files.move(String(req.body.from), String(req.body.to), "ui"))));
+  app.post("/api/fs/delete", ah(async (req, res) => res.json(await ctx.files.deletePath(String(req.body.path), !!req.body.recursive, "ui"))));
+  app.get("/api/search", ah(async (req, res) => res.json(await ctx.files.search(String(req.query.q ?? ""), { path: req.query.path ? String(req.query.path) : undefined, glob: req.query.glob ? String(req.query.glob) : undefined }))));
+
+  // ---- Tasks ----
+  app.get("/api/tasks", ah(async (_req, res) => { await refreshProjectTasks(ctx); res.json({ tasks: ctx.tasks.listTasks(), diagnostics: ctx.tasks.lastDiagnostics }); }));
+  app.post("/api/tasks/:name/run", ah(async (req, res) => {
+    await refreshProjectTasks(ctx);
+    const name = req.params.name!;
+    const def = ctx.config.tasks[name];
+    if (!def) return res.status(404).json({ error: "TASK_NOT_ALLOWED", message: `task ${name} tidak ada di allowlist` });
+    ctx.agentStatus.setActivity(/render|build/i.test(name) ? `Merender / membangun: ${name} (UI)` : `Menjalankan tugas ${name} (UI)`, "run_task", "ui");
+    const result = await ctx.tasks.run(name, req.body?.args ?? {}, req.body?.waitSeconds ?? 55);
+    ctx.activity.record({ source: "ui", tool: `run_task:${name}`, argsSummary: JSON.stringify(req.body?.args ?? {}), ok: true, durationMs: 0 });
+    res.json(result);
+  }));
+  app.get("/api/tasks/jobs/:id", ah(async (req, res) => {
+    const job = ctx.tasks.getJob(req.params.id!);
+    if (!job) return res.status(404).json({ error: "NOT_FOUND", message: "job tidak ditemukan" });
+    res.json(ctx.tasks.snapshot(job, Number(req.query.since ?? 0)));
+  }));
+  app.post("/api/tasks/jobs/:id/cancel", ah(async (req, res) => res.json({ cancelled: ctx.tasks.cancel(req.params.id!) })));
+  app.get("/api/diagnostics", (_req, res) => res.json({ diagnostics: ctx.tasks.lastDiagnostics }));
+
+  // ---- Approvals / policy / kill switch ----
+  app.get("/api/approvals", (_req, res) => res.json({ pending: ctx.policy.listPending(), policy: ctx.policy.all(), killSwitch: ctx.policy.killSwitch }));
+  app.post("/api/approvals/:id", ah(async (req, res) => res.json({ decided: ctx.policy.decide(req.params.id!, req.body?.decision === "approve") })));
+  app.put("/api/policy", ah(async (req, res) => {
+    ctx.policy.set(String(req.body.tool), req.body.value);
+    res.json({ policy: ctx.policy.all() });
+  }));
+  app.post("/api/killswitch", ah(async (req, res) => {
+    ctx.policy.killSwitch = !!req.body?.on;
+    if (ctx.policy.killSwitch) ctx.tasks.cancelAll();
+    ctx.bus.emitEvent({ type: "killswitch", on: ctx.policy.killSwitch });
+    res.json({ killSwitch: ctx.policy.killSwitch });
+  }));
+
+  // ---- Checkpoints / git ----
+  app.get("/api/checkpoints", ah(async (_req, res) => res.json({ checkpoints: await ctx.checkpoints.list() })));
+  app.post("/api/checkpoints", ah(async (_req, res) => {
+    const id = await ctx.checkpoints.createManual();
+    ctx.bus.emitEvent({ type: "checkpoint.created", id });
+    res.json({ checkpointId: id });
+  }));
+  app.post("/api/checkpoints/:id/restore", ah(async (req, res) => res.json(await ctx.checkpoints.restore(req.params.id!))));
+  // ---- Changes (panel kiri UI: dibuat/diubah/dihapus + diff) ----
+  app.get("/api/changes", ah(async (_req, res) => res.json(await ctx.changes.listChanges())));
+  app.get("/api/changes/diff", ah(async (req, res) => res.json(await ctx.changes.getDiff(String(req.query.path ?? "")))));
+  app.post("/api/changes/reset-baseline", ah(async (_req, res) => {
+    await ctx.changes.resetBaseline();
+    res.json(await ctx.changes.listChanges());
+  }));
+
+  app.get("/api/git/status", ah(async (_req, res) => res.json({ status: await gitStatus(ctx.root) })));
+  app.get("/api/git/diff", ah(async (req, res) => res.json({ diff: await gitDiff(ctx.root, req.query.path ? String(req.query.path) : undefined, req.query.against ? String(req.query.against) : undefined) })));
+
+  // ---- Activity + status agent live (panel Tasks) ----
+  app.get("/api/activity", (req, res) => res.json({ entries: ctx.activity.list(Number(req.query.limit ?? 100)) }));
+  app.get("/api/agent-status", (_req, res) => res.json(ctx.agentStatus.snapshot()));
+
+  // ---- Tunnel ----
+  app.get("/api/tunnel", ah(async (_req, res) => res.json({ ...ctx.tunnel.info(), cloudflared: await cloudflaredVersion(), tokenMaskedHint: "Lihat token di log CLI / panel Connection (hanya pemilik mesin ini yang bisa membukanya)." })));
+  app.post("/api/tunnel/start", ah(async (req, res) => {
+    const mode = (req.body?.mode ?? ctx.config.tunnel?.mode ?? "quick") as "quick" | "named" | "off";
+    ctx.tunnel.start({ mode, port: ctx.port, name: req.body?.name ?? ctx.config.tunnel?.name, hostname: req.body?.hostname ?? ctx.config.tunnel?.hostname });
+    res.json(ctx.tunnel.info());
+  }));
+  app.post("/api/tunnel/stop", (_req, res) => { ctx.tunnel.stop(); res.json(ctx.tunnel.info()); });
+  app.post("/api/tunnel/test", ah(async (_req, res) => {
+    try {
+      const base = ctx.tunnel.publicUrl ?? `http://127.0.0.1:${ctx.port}`;
+      const r = await fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${ctx.token}`, accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "devbridge-ui-test", version: "0.1.0" } } }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const text = await r.text();
+      res.json({ ok: r.ok, status: r.status, via: base, bodyPreview: text.slice(0, 400) });
+    } catch (e: any) {
+      res.json({ ok: false, error: String(e?.message ?? e) });
+    }
+  }));
+
+  // ---- OAuth pending approvals (lokal saja; yang datang via tunnel menunggu di sini) ----
+  app.get("/api/oauth/pending", (_req, res) => res.json({ pending: ctx.oauth.listPending() }));
+  app.post("/api/oauth/pending/:id", ah(async (req, res) => {
+    const p = ctx.oauth.decidePending(req.params.id!, req.body?.decision === "approve");
+    res.json({ decided: !!p, status: p?.status ?? "expired" });
+  }));
+
+  // Info koneksi untuk pemilik mesin (rute ini hanya lolos bila cookie launch-key valid / tanpa launch-key di mode test).
+  app.get("/api/connection", (req, res) => {
+    const origin = ctx.tunnel.publicUrl ?? `http://127.0.0.1:${ctx.port}`;
+    res.json({
+      localMcpUrl: `http://127.0.0.1:${ctx.port}/mcp`,
+      secretPathMcpUrl: `http://127.0.0.1:${ctx.port}/mcp/${ctx.token}`,
+      publicUrl: ctx.tunnel.publicUrl ?? null,
+      publicMcpUrl: ctx.tunnel.publicUrl ? `${ctx.tunnel.publicUrl}/mcp` : null,
+      token: ctx.token,
+      tunnel: ctx.tunnel.info(),
+      // Untuk Gemini: bila field Client ID/Secret dikosongkan, Gemini mendaftar
+      // sendiri via DCR. Bila diisi manual, pakai client statis ini.
+      oauth: {
+        enabled: ctx.oauth.enabled,
+        clientId: ctx.oauth.staticClientId,
+        clientSecret: ctx.oauth.staticSecret,
+        authorizationUrl: `${origin}/oauth/authorize`,
+        tokenUrl: `${origin}/oauth/token`,
+        registrationUrl: `${origin}/oauth/register`,
+        protectedResourceUrl: `${origin}/.well-known/oauth-protected-resource`,
+        _originSeen: originOf(req),
+      },
+    });
+  });
+
+  // ---- Dialog folder native (tombol Ubah di Project root) ----
+  app.get("/api/fs/pick-folder", ah(async (_req, res) => {
+    const run = (cmd: string, args: string[]) => new Promise<{ ok: boolean; out: string; err?: string }>((resolve) => {
+      execFile(cmd, args, { timeout: 600_000, windowsHide: true, maxBuffer: 1_000_000 }, (err, stdout, stderr) =>
+        resolve({ ok: !err, out: String(stdout).trim(), err: err ? String(stderr || err.message).trim() : undefined }));
+    });
+    let r: { ok: boolean; out: string; err?: string };
+    if (process.platform === "win32") {
+      const ps = [
+        "Add-Type -AssemblyName System.Windows.Forms;",
+        "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Width = 1; $owner.Height = 1; $owner.StartPosition = 'Manual'; $owner.Left = -2000; $owner.Top = -2000; $owner.Show();",
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;",
+        "$d.Description = 'Pilih folder project untuk DevBridge'; $d.ShowNewFolderButton = $true;",
+        "$r = $d.ShowDialog($owner); $owner.Close();",
+        "if ($r -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
+      ].join(" ");
+      r = await run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps]);
+    } else if (process.platform === "darwin") {
+      r = await run("osascript", ["-e", 'POSIX path of (choose folder with prompt "Pilih folder project untuk DevBridge")']);
+    } else {
+      r = await run("zenity", ["--file-selection", "--directory", "--title=Pilih folder project untuk DevBridge"]);
+    }
+    if (!r.ok) throw new ToolError("INTERNAL", `dialog folder tidak tersedia: ${r.err || "dibatalkan"} (ketik path manual bila perlu)`);
+    res.json({ path: r.out || null });
+  }));
+
+  // ---- Doctor (kartu Pemeriksaan di layar Hubungkan) ----
+  app.get("/api/doctor", ah(async (_req, res) => {
+    const chk = (cmd: string, args: string[]) => new Promise<{ ok: boolean; detail: string }>((resolve) => {
+      execFile(cmd, args, { timeout: 10_000 }, (err, stdout) => resolve({ ok: !err, detail: err ? "tidak ditemukan" : stdout.trim().split("\n")[0]! }));
+    });
+    const [git, rg] = await Promise.all([chk("git", ["--version"]), chk("rg", ["--version"])]);
+    const cf = await cloudflaredVersion();
+    const nodeMajor = Number(process.version.slice(1).split(".")[0]);
+    res.json({ checks: [
+      { name: "node", ok: nodeMajor >= 20, detail: process.version },
+      { name: "git", ...git },
+      { name: "cloudflared", ok: !!cf, detail: cf ?? "tidak ditemukan" },
+      { name: "ripgrep", ...rg },
+    ] });
+  }));
+
+  // ---- Restart dengan root project / mode tunnel baru (layar Hubungkan) ----
+  app.post("/api/system/relaunch", ah(async (req, res) => {
+    const root = path.resolve(String(req.body?.root || ctx.root));
+    const st = await stat(root).catch(() => null);
+    if (!st?.isDirectory()) throw new ToolError("NOT_FOUND", `folder project tidak ditemukan: ${root}`);
+    const tunnel = ["quick", "named", "off"].includes(String(req.body?.tunnel)) ? String(req.body.tunnel) : "off";
+    const cliPath = path.resolve(process.argv[1] ?? "");
+    if (!cliPath.endsWith(".js")) throw new ToolError("INTERNAL", "entry CLI tidak ditemukan untuk restart");
+    const launchKey = randomBytes(24).toString("base64url");
+    const args = [cliPath, "start", "--root", root, "--port", String(ctx.port), "--tunnel", tunnel, "--launch-key", launchKey];
+    if (tunnel === "named") {
+      if (req.body?.name) args.push("--name", String(req.body.name));
+      if (req.body?.hostname) args.push("--hostname", String(req.body.hostname));
+    }
+    const logFile = path.join(tmpdir(), `devbridge-relaunch-${Date.now()}.log`);
+    const fd = openSync(logFile, "a");
+    let child;
+    try {
+      child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), windowsHide: true });
+    } finally {
+      closeSync(fd);
+    }
+    child.unref();
+    ctx.activity.record({ source: "ui", tool: "system.relaunch", argsSummary: `${ctx.root} → ${root} (tunnel ${tunnel})`, ok: true, durationMs: 0 });
+    // Beri waktu singkat: bila root tidak valid / proses baru langsung mati, jangan matikan yang lama.
+    await new Promise((r) => setTimeout(r, 900));
+    if (child.exitCode !== null) {
+      return res.status(500).json({ error: "RELAUNCH_FAILED", message: "Proses DevBridge baru gagal start.", log: readFileSync(logFile, "utf8").slice(-2000) });
+    }
+    res.json({ ok: true, url: `http://127.0.0.1:${ctx.port}/?k=${launchKey}`, pid: child.pid, logFile });
+    setTimeout(() => { try { ctx.onShutdownRequest?.(); } catch { /* abaikan */ } }, 400).unref?.();
+  }));
+
+  // ---- Shutdown total (tombol Berhenti di UI): tunnel + task + server + proses CLI ----
+  app.post("/api/system/shutdown", ah(async (_req, res) => {
+    ctx.activity.record({ source: "ui", tool: "system.shutdown", argsSummary: "diminta dari UI", ok: true, durationMs: 0 });
+    res.json({ ok: true, message: "DevBridge berhenti: tunnel dimatikan, task dibatalkan, server ditutup." });
+    // Beri waktu respons terkirim dulu, baru proses shutdown berjalan.
+    setTimeout(() => {
+      try { ctx.onShutdownRequest?.(); } catch { /* abaikan */ }
+    }, 300).unref?.();
+  }));
+
+  // ---- SSE events ----
+  app.get("/api/events", (req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+    res.write(`data: ${JSON.stringify({ type: "hello" })}\n\n`);
+    const unsub = ctx.bus.subscribe((e) => {
+      try { res.write(`data: ${JSON.stringify(e)}\n\n`); } catch { /* client putus */ }
+    });
+    const hb = setInterval(() => { try { res.write(": ping\n\n"); } catch { /* abaikan */ } }, 15_000);
+    req.on("close", () => { unsub(); clearInterval(hb); });
+  });
+
+  // ---- Static UI ----
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const publicDir = path.resolve(here, "../../../public");
+  app.use(express.static(publicDir));
+  app.use((_req, res) => res.status(404).json({ error: "not_found" }));
+
+  return app;
+}

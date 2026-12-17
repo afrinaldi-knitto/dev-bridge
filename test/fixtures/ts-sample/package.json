@@ -1,0 +1,14 @@
+{
+  "name": "ts-sample",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit --pretty false",
+    "test": "node --test",
+    "build": "tsc --pretty false"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2"
+  }
+}
