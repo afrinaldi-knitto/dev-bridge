@@ -12,8 +12,8 @@ Dokumen ini ditulis agar **agent bisa mengeksekusinya sendiri**: setiap langkah 
 
 Jalankan berurutan. Jangan bertanya ke user kecuali langkahnya ditandai **[MANUSIA]**.
 
-1. `git clone https://github.com/afrinaldi-knitto/video-generator.git`
-2. `cd video-generator\devbridge`
+1. `git clone https://github.com/afrinaldi-knitto/dev-bridge.git`
+2. `cd dev-bridge`
 3. `npm install` → harus selesai tanpa error
 4. `npm run build` → harus exit 0
 5. `node bin/devbridge.js doctor` → node/git/cloudflared harus `✓` (rg opsional)
@@ -51,14 +51,14 @@ Windows: gunakan **PowerShell**. Semua perintah di bawah juga bekerja di macOS/L
 ## 1. Clone & install
 
 ```powershell
-git clone https://github.com/afrinaldi-knitto/video-generator.git
-cd video-generator\devbridge
+git clone https://github.com/afrinaldi-knitto/dev-bridge.git
+cd dev-bridge
 npm install
 npm run build
 node bin/devbridge.js doctor
 ```
 
-DevBridge ada di subfolder `devbridge/` pada repo `video-generator`.
+Repo resmi: https://github.com/afrinaldi-knitto/dev-bridge
 
 Hasil `doctor` yang diharapkan:
 
