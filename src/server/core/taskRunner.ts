@@ -64,6 +64,13 @@ export function portableSpawn(cmd: string, args: string[], opts: Parameters<type
     const pathValue = (opts.env?.PATH as string | undefined) || (opts.env?.Path as string | undefined) || "";
     const resolved = resolveCommand(cmd, pathValue) ?? cmd;
     if (/\.(cmd|bat)$/i.test(resolved)) {
+      // BatBadBut: \" tidak dipahami cmd.exe — argumen berkutip/newline untuk shim
+      // .cmd/.bat bisa keluar dari kutip dan menyuntikkan perintah. Tolak fail-closed.
+      if (args.some((a) => /["\r\n]/.test(a))) {
+        throw new ToolError("TASK_NOT_ALLOWED", "argumen berisi kutip ganda/newline tidak didukung untuk shim .cmd/.bat di Windows", {
+          hint: "Pecah argumen kompleks, atau jalankan lewat run_shell dengan quoting eksplisit bila memang disengaja.",
+        });
+      }
       // cmd.exe /s: bungkus seluruh baris dalam SATU pasang kutip dan kirim verbatim
       // (tanpa itu Node men-escape kutip menjadi \" yang tidak dipahami cmd.exe).
       const line = buildWindowsCmdLine(resolved, args);

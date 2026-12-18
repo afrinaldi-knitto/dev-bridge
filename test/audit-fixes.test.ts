@@ -60,7 +60,8 @@ describe("commandEnv (Windows PATH/PATHEXT/quoting)", () => {
     expect(quoteWinArg("a b")).toBe('"a b"');
     // % dibuka-tutup kutip + ^% agar cmd membacanya literal: "" ^% "PATH" ^% "" -> %PATH%
     expect(quoteWinArg("%PATH%")).toBe('""^%"PATH"^%""');
-    expect(quoteWinArg('a"b')).toBe('"a\\"b"');
+    // Kutip ganda di dalam argumen TIDAK lagi di-escape untuk .cmd (pola BatBadBut):
+    // jalur .cmd menolaknya — lihat test Windows nyata di bawah.
     expect(buildWindowsCmdLine("npm.cmd", ["run", "a & b"])).toBe('npm.cmd run "a & b"');
   });
 
@@ -106,6 +107,9 @@ describe("TaskRunner di Windows nyata", () => {
       const r: any = await runner.runAdHoc({ cmd: "npm", args: ["--version"] }, 20);
       expect(r.status).toBe("done");
       expect(r.output).toMatch(/\d+\.\d+\.\d+/);
+      // Injeksi cmd.exe lewat kutip ganda (BatBadBut) ditolak sebelum spawn.
+      await expect(runner.runAdHoc({ cmd: "npm", args: ["--version", 'x" & echo INJECTED & "'] }, 20))
+        .rejects.toMatchObject({ code: "TASK_NOT_ALLOWED" });
     }
     const inj: any = await runner.runAdHoc({
       cmd: process.execPath,
