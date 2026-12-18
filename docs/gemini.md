@@ -7,7 +7,7 @@ Gemini (gemini.google.com) **tidak punya field header kustom**, jadi token Beare
 - **Dynamic Client Registration** RFC 7591: `POST /oauth/register` — Gemini mendaftarkan dirinya sendiri bila field Client ID/Secret dikosongkan.
 - **Authorization-code + PKCE (S256)**: `GET /oauth/authorize` → `POST /oauth/token`. Redirect URI Google (`oauth-redirect.googleusercontent.com`) diterima.
 - **Refresh token tidak berotasi** (syarat Google agar koneksi tidak putus dan meminta re-link).
-- Semua secret/token disimpan sebagai hash sha256 di `~/.devbridge/` (0600).
+- Semua secret/token disimpan sebagai hash sha256 di `~/.devbridge/` (file ditulis lalu di-`chmod 0600` best-effort — berlaku di POSIX; di Windows izinnya mengikuti ACL folder profil pengguna).
 
 Claude tidak terpengaruh: Bearer token statis dan secret-path tetap diterima di `/mcp`, berdampingan dengan OAuth access token.
 

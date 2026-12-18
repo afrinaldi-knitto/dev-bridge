@@ -175,7 +175,8 @@ Kelompok tool MCP:
 |---|---|
 | Baca | `get_project_context`, `list_files`, `read_file`, `search`, `git_status`, `git_diff`, `get_activity_log` |
 | Mutasi file | `write_file`, `str_replace`, `make_dir`, `move_path`, `delete_path`, `git_checkpoint`, `git_restore` |
-| Eksekusi | `run_command` (argv, tanpa shell), `run_shell` (shell penuh), `run_task`, `get_task_output`, `cancel_task`, `register_task` |
+| Eksekusi | `run_command` (argv, tanpa shell), `run_shell` (shell penuh, terkontrol klasifikasi risiko), `run_task`, `get_task_output`, `cancel_task`, `register_task` |
+| Siklus & verifikasi | `begin_task`, `end_task`, `verify_project` (profil quick/full/smoke), `get_skill`, `get_handoff`, `impact_analysis` |
 | Status agent | `set_agent_status` (label fase yang tampil di UI) |
 | Biner | `write_binary_file`, `begin_binary_upload` → `append_binary_chunk` → `commit_binary_upload`, `read_binary_file`, `get_file_info` |
 
@@ -204,6 +205,11 @@ Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
   "policy": { "run_shell": "ask", "delete_path": "ask" },
   "limits": { "maxBinaryBytes": 524288000, "maxChunkBytes": 1048576 },
   "autoCheckpoint": false,
+  "securityProfile": "dev",
+  "verify": {
+    "quick": [{ "task": "typecheck" }],
+    "full": [{ "task": "typecheck" }, { "task": "test" }, { "task": "build" }]
+  },
   "tunnel": { "mode": "quick" }
 }
 ```
@@ -211,7 +217,12 @@ Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
 - `tasks` — preset bernama untuk tombol UI / `run_task`.
 - `policy` — `allow` | `ask` | `deny` per tool. `ask` memunculkan permintaan di kartu Persetujuan.
 - `limits` — batas ukuran biner, chunk, output, dll.
-- Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`) dan dimuat ulang otomatis (live-reload).
+- `autoCheckpoint` — `true`: setiap mutasi agent membackup isi lama ke checkpoint sesi dulu (rollback otomatis per sesi).
+- `autoVerify` — `true` (default): server otomatis menjalankan verify `quick` setelah batch edit agent (ter-debounce, tercatat di Activity Log); `false` mematikannya.
+- `env` per task — env tambahan proses anak; nilai `"vault:NAMA"` diambil dari vault lokal server (`~/.devbridge/vault.json`, dikelola lewat panel/API Vault) sehingga secret tidak pernah masuk prompt/output model.
+- `securityProfile` — `safe` | `dev` (default) | `full`: klasifikasi risiko `run_command`/`run_shell`/`run_task`. Baca read-only langsung jalan; pola risky (hapus/install/push/redirect tulis) menunggu approval; pola berbahaya (`rm -rf`, `curl | sh`, `push --force`) ditolak di safe/dev; pola katastrofik dan membaca rahasia (`.env`, kunci) selalu ditolak.
+- `verify` — profil deterministik untuk tool `verify_project` (`quick`/`full`/`smoke`). Langkah boleh `{task}` atau `{cmd,args}`. Detail SOP: [docs/SOP.md](docs/SOP.md), rules project di `AGENTS.md`, skills di `.devbridge/skills/<nama>/SKILL.md`.
+- Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`) dan dimuat ulang otomatis (live-reload, termasuk policy/verify/profil).
 
 ### Global: `~/.devbridge/`
 
@@ -253,6 +264,12 @@ DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|
 - Token MCP bersifat rahasia. Jangan tempel di tempat publik.
 - **Kill switch** membekukan semua aksi agent (mutasi + eksekusi) tanpa mematikan UI; bisa dinyalakan/dimatikan.
 - Policy `ask` menahan aksi berisiko sampai kamu setujui di UI.
+- Perintah bebas (`run_shell`/`run_command`) juga diklasifikasi risikonya oleh server (`securityProfile`) — denylist `.env`, larangan tulis `.git/`, dan persetujuan hapus/pindah tidak bisa dilewati lewat shell.
+- OAuth dari localhost hanya auto-approve bila request membawa sesi UI pemilik (cookie `devbridge_session` SameSite=Strict / header launch key) — halaman web lain tidak bisa memicu persetujuan diam-diam (anti CSRF).
+- Checkpoint penuh menghormati `.gitignore`, melewati artefak besar (`.venv`, folder render, file >128MB), dibatasi retensi (20 checkpoint terakhir, trash 30 hari), dan manifest-nya tervalidasi anti traversal.
+- Di Windows, perintah dicari lewat `PATH` registry terbaru + PATHEXT (`npm`/`npx` jalan tanpa shell) — tool yang baru di-install langsung terlihat tanpa restart manual.
+- Secret untuk task disimpan di **vault lokal** `~/.devbridge/vault.json` (0600, di luar project) dan hanya dirujuk sebagai `vault:NAMA` — nilai tidak pernah dikirim ke model chat, output tool, atau UI (API hanya mengekspos daftar nama kunci).
+- Setiap sesi tugas yang ditutup `end_task` meninggalkan **handoff** server-side (`.devbridge/handoff.json`) yang bisa dibaca sesi chat berikutnya lewat `get_handoff`, dan edit agent memicu **auto-verify** server-side agar status sehat/rusak project selalu terlihat tanpa bergantung ingatan model.
 - Semua aksi tercatat di Activity Log; checkpoint tersedia untuk rollback.
 
 Rincian model ancaman: [docs/security.md](docs/security.md).
@@ -270,6 +287,8 @@ Rincian model ancaman: [docs/security.md](docs/security.md).
 | Gemini menolak header Authorization | Gunakan secret-path `<url>/mcp/<token>` tanpa header. |
 | OAuth Gemini menunggu terus | Setujui di kartu Persetujuan → OAuth Gemini pada UI lokal. |
 | Agent bilang daftar task kosong | Minta agent memakai `run_command`/`run_shell`, atau daftarkan preset via `register_task`. |
+| `run_shell` ditolak / menunggu approval terus | Klasifikasi risiko: pola berbahaya memang ditolak; pola risky perlu klik Setujui di kartu Persetujuan UI (atau sesuaikan `securityProfile`). |
+| `npm`/`npx` tidak ditemukan di Windows | Pastikan sudah `npm run build` versi terbaru (resolve PATHEXT + PATH registry segar); tool yang baru di-install tidak perlu restart server lagi. |
 | UI terlihat lama setelah build | Hard refresh browser (Ctrl+F5). Perubahan UI statis tidak butuh restart server. |
 | Perubahan server tidak aktif | Restart DevBridge setelah `npm run build`. |
 
@@ -280,7 +299,7 @@ Rincian model ancaman: [docs/security.md](docs/security.md).
 ```powershell
 npm run build       # tsc server -> dist/
 npm run typecheck
-npm test            # vitest (71 test)
+npm test            # vitest (94 test)
 ```
 
 Struktur: `src/server/{config,core,mcp,http,auth,tunnel,util}`, UI statis di `public/`, fixture di `test/fixtures/ts-sample`, contoh di `examples/`, dokumen di `docs/`.

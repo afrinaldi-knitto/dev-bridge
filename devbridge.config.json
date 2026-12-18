@@ -1,0 +1,12 @@
+{
+  "autoCheckpoint": true,
+  "securityProfile": "dev",
+  "verify": {
+    "quick": [{ "cmd": "npm", "args": ["run", "typecheck"] }],
+    "full": [
+      { "cmd": "npm", "args": ["run", "typecheck"] },
+      { "cmd": "npm", "args": ["test"] },
+      { "cmd": "npm", "args": ["run", "build"] }
+    ]
+  }
+}

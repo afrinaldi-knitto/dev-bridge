@@ -1,5 +1,10 @@
 {
   "autoCheckpoint": false,
+  "securityProfile": "dev",
+  "verify": {
+    "quick": [{ "task": "typecheck" }],
+    "full": [{ "task": "typecheck" }, { "task": "test" }, { "task": "build" }]
+  },
   "tasks": {
     "typecheck": { "cmd": "npx", "args": ["tsc", "--noEmit", "--pretty", "false"], "timeoutMs": 180000, "parser": "tsc", "description": "TypeScript typecheck" },
     "test": { "cmd": "npm", "args": ["test", "--silent"], "timeoutMs": 300000, "parser": "none", "argsSchema": { "pattern": "string" } },
