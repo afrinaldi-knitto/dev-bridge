@@ -99,6 +99,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
 
   // ---- Approvals / policy / kill switch ----
   app.get("/api/approvals", (_req, res) => res.json({ pending: ctx.policy.listPending(), policy: ctx.policy.all(), killSwitch: ctx.policy.killSwitch }));
+  app.post("/api/approvals/clear", ah(async (_req, res) => res.json({ cleared: ctx.policy.clearPendingAll() })));
   app.post("/api/approvals/:id", ah(async (req, res) => res.json({ decided: ctx.policy.decide(req.params.id!, req.body?.decision === "approve") })));
   app.put("/api/policy", ah(async (req, res) => {
     const tool = String(req.body?.tool ?? "");
@@ -183,6 +184,8 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   // ---- OAuth pending approvals (lokal saja; yang datang via tunnel menunggu di sini) ----
   app.get("/api/oauth/pending", (_req, res) => res.json({ pending: ctx.oauth.listPending() }));
   app.get("/api/oauth/clients", (_req, res) => res.json({ clients: ctx.oauth.listClients() }));
+  app.post("/api/oauth/pending/clear", ah(async (_req, res) => res.json({ cleared: ctx.oauth.denyAllPending() })));
+  app.post("/api/oauth/clients/clear", ah(async (_req, res) => res.json({ removed: ctx.oauth.clearDynamicClients() })));
   app.post("/api/oauth/clients/:id/approve", ah(async (req, res) => res.json({ approved: ctx.oauth.approveClient(req.params.id!) })));
   app.post("/api/oauth/pending/:id", ah(async (req, res) => {
     const p = ctx.oauth.decidePending(req.params.id!, req.body?.decision === "approve");

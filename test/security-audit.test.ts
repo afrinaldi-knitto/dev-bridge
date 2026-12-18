@@ -14,6 +14,7 @@ import { createContext, persistPolicy, registerTask } from "../src/server/contex
 import { FileService } from "../src/server/core/fileService.js";
 import { CheckpointStore } from "../src/server/core/checkpoint.js";
 import { runVerifyLevel } from "../src/server/core/verify.js";
+import { PolicyEngine } from "../src/server/core/policy.js";
 import { OAuthService } from "../src/server/auth/oauth.js";
 import http from "node:http";
 
@@ -388,5 +389,70 @@ describe("F9 refresh token expiry", () => {
     expect(() => svc.refreshAccess({ refreshToken: minted.refresh_token, clientId: "devbridge", clientSecret: "s".repeat(32) }))
       .toThrow(expect.objectContaining({ error: "invalid_grant" }));
     expect((svc as any).refreshTokens.size).toBe(0);
+  });
+});
+
+describe("tombol Bersihkan panel Persetujuan", () => {
+  it("clearPendingAll menolak semua approval yang menunggu", async () => {
+    const engine = new PolicyEngine({ run_shell: "ask" }, new EventBus());
+    const pending = engine.check("run_shell", "uji", 60_000);
+    pending.catch(() => {}); // akan ditolak oleh clear di bawah
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.listPending().length).toBe(1);
+    expect(engine.clearPendingAll()).toBe(1);
+    await expect(pending).rejects.toMatchObject({ code: "APPROVAL_TIMEOUT" });
+    expect(engine.listPending().length).toBe(0);
+  });
+
+  it("denyAllPending + clearDynamicClients membersihkan OAuth pending dan client dinamis beserta tokennya", () => {
+    const svc = new OAuthService({ enabled: true, staticClientId: "devbridge", staticSecret: "s".repeat(32) });
+    const reg = svc.registerClient({ redirect_uris: ["https://example.com/cb"] });
+    const pend = svc.createAuthorizeRequest({ response_type: "code", client_id: reg.client_id, redirect_uri: "https://example.com/cb", code_challenge: "abc", code_challenge_method: "S256" });
+    expect(svc.denyAllPending()).toBe(1);
+    expect(svc.listPending().length).toBe(0);
+    expect(svc.getPending(pend.id)?.status).toBe("denied");
+
+    expect(svc.approveClient(reg.client_id)).toBe(true);
+    const minted = svc.clientCredentials({ clientId: reg.client_id, clientSecret: reg.client_secret });
+    expect(svc.isAccessTokenValid(minted.access_token)).toBe(true);
+    expect(svc.clearDynamicClients()).toBeGreaterThanOrEqual(1);
+    expect(svc.findClient(reg.client_id)).toBeNull();
+    expect(svc.isAccessTokenValid(minted.access_token)).toBe(false);
+    // Client statis milik pemilik tidak tersentuh.
+    expect(svc.findClient("devbridge")).not.toBeNull();
+  });
+
+  it("endpoint clear: tanpa key 401; dengan key membersihkan pending approval + OAuth + client dinamis", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-clear-"));
+    const started: StartedDevBridge = await startDevBridge({ root, port: 0, tunnel: "off", withWatcher: false });
+    const key = started.launchKey;
+    try {
+      const noKey = await fetch(`${base2(started)}/api/approvals/clear`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(noKey.status).toBe(401);
+
+      const pending = started.ctx.policy.askApproval("run_shell", "uji clear");
+      pending.catch(() => {});
+      started.ctx.oauth.registerClient({ redirect_uris: ["https://example.com/cb"] });
+      const pend = started.ctx.oauth.createAuthorizeRequest({ response_type: "code", client_id: started.ctx.oauth.listClients().find((c) => c.source === "dynamic")!.clientId, redirect_uri: "https://example.com/cb", code_challenge: "abc", code_challenge_method: "S256" });
+      expect(pend.status).toBe("pending");
+      await new Promise((r) => setTimeout(r, 20));
+      expect(started.ctx.policy.listPending().length).toBe(1);
+
+      const headers = { "content-type": "application/json", "x-devbridge-key": key };
+      const c1 = await fetch(`${base2(started)}/api/approvals/clear`, { method: "POST", headers, body: "{}" });
+      expect(((await c1.json()) as any).cleared).toBe(1);
+      const c2 = await fetch(`${base2(started)}/api/oauth/pending/clear`, { method: "POST", headers, body: "{}" });
+      expect(((await c2.json()) as any).cleared).toBe(1);
+      const c3 = await fetch(`${base2(started)}/api/oauth/clients/clear`, { method: "POST", headers, body: "{}" });
+      expect(((await c3.json()) as any).removed).toBe(1);
+      expect(started.ctx.policy.listPending().length).toBe(0);
+      expect(started.ctx.oauth.listPending().length).toBe(0);
+      expect(started.ctx.oauth.listClients().filter((c) => c.source === "dynamic").length).toBe(0);
+      await expect(pending).rejects.toMatchObject({ code: "APPROVAL_TIMEOUT" });
+    } finally {
+      await started.close();
+      await rm(root, { recursive: true, force: true });
+    }
+    function base2(s: StartedDevBridge) { return `http://127.0.0.1:${s.port}`; }
   });
 });

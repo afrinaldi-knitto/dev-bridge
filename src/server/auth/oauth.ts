@@ -328,6 +328,31 @@ export class OAuthService {
       .map((p) => ({ id: p.id, clientId: p.clientId, redirectUri: p.redirectUri, scope: p.scope, hasPkce: !!p.codeChallenge, createdAt: p.createdAt }));
   }
 
+  /** Tolak semua permintaan authorize yang sedang menunggu (tombol Bersihkan di UI). */
+  denyAllPending(): number {
+    let n = 0;
+    for (const p of this.pending.values()) {
+      if (p.status === "pending") {
+        p.status = "denied";
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Hapus semua client dinamis beserta token-tokennya (tombol Bersihkan di UI). Client statis tidak disentuh. */
+  clearDynamicClients(): number {
+    const dynIds = [...this.clients.values()].filter((c) => c.source === "dynamic").map((c) => c.clientId);
+    if (!dynIds.length) return 0;
+    const dynSet = new Set(dynIds);
+    for (const id of dynIds) this.clients.delete(id);
+    for (const [h, r] of this.accessTokens) if (dynSet.has(r.clientId)) this.accessTokens.delete(h);
+    for (const [h, r] of this.refreshTokens) if (dynSet.has(r.clientId)) this.refreshTokens.delete(h);
+    this.persistClients();
+    this.persistTokens();
+    return dynIds.length;
+  }
+
   private buildRedirect(p: PendingAuth, code: string): string {
     const u = new URL(p.redirectUri);
     u.searchParams.set("code", code);

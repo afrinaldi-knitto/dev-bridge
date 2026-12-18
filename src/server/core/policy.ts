@@ -44,6 +44,18 @@ export class PolicyEngine {
     return [...this.pending.values()].map(({ id, tool, detail, requestedAt }) => ({ id, tool, detail, requestedAt }));
   }
 
+  /** Tolak (gagalkan) SEMUA approval yang sedang menunggu — dipakai tombol Bersihkan di UI. */
+  clearPendingAll(): number {
+    const all = [...this.pending.values()];
+    for (const p of all) {
+      clearTimeout(p.timer);
+      this.pending.delete(p.id);
+      this.bus.emitEvent({ type: "approval.resolved", id: p.id, decision: "deny" });
+      p.resolve(false);
+    }
+    return all.length;
+  }
+
   decide(id: string, approve: boolean): boolean {
     const p = this.pending.get(id);
     if (!p) return false;

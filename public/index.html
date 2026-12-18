@@ -256,7 +256,7 @@
     </section>
 
     <section class="card">
-      <div class="card-title">Persetujuan <span class="count" id="apprCount"></span></div>
+      <div class="card-title">Persetujuan <span class="count" id="apprCount"></span> <button id="clearApprBtn" class="btn sm danger" disabled title="Tolak semua persetujuan yang menunggu, tolak permintaan OAuth pending, dan hapus client dinamis terdaftar beserta tokennya">Bersihkan</button></div>
       <div id="approvals" class="empty">Tidak ada.</div>
       <div class="card-title" id="oauthTitle" style="margin-top:6px" hidden>OAuth Gemini <span class="count" id="oauthCount"></span></div>
       <div id="oauthPending" class="empty">Tidak ada permintaan koneksi.</div>
@@ -559,8 +559,15 @@ function selectChange(entry) {
 }
 
 /* ---------------- right: connection / approvals / agent / activity ---------------- */
+let apprPendingN = 0, oauthPendingN = 0, dynClientN = 0;
+function updateClearBtn() {
+  const b = $("#clearApprBtn");
+  if (b) b.disabled = !(apprPendingN + oauthPendingN + dynClientN > 0);
+}
 function renderApprovals(a) {
   const n = a.pending.length;
+  apprPendingN = n;
+  updateClearBtn();
   $("#apprCount").textContent = n ? "· " + n : "";
   const w = $("#approvals");
   w.className = n ? "" : "empty";
@@ -578,6 +585,8 @@ function renderApprovals(a) {
 async function renderOauthPending() {
   try {
     const o = await api("/api/oauth/pending");
+    oauthPendingN = o.pending.length;
+    updateClearBtn();
     $("#oauthTitle").hidden = !o.pending.length;
     $("#oauthCount").textContent = o.pending.length ? "· " + o.pending.length : "";
     const w = $("#oauthPending");
@@ -595,7 +604,10 @@ async function renderOauthPending() {
     // Client dinamis hasil DCR: client_credentials hanya jalan setelah pemilik memercayainya di sini.
     try {
       const cl = await api("/api/oauth/clients");
-      for (const c of (cl.clients || []).filter((x) => x.source === "dynamic")) {
+      const dynClients = (cl.clients || []).filter((x) => x.source === "dynamic");
+      dynClientN = dynClients.length;
+      updateClearBtn();
+      for (const c of dynClients) {
         const d = document.createElement("div");
         d.className = "item";
         d.innerHTML = `<b>Client dinamis</b><div class="mono">client: ${esc(c.clientId)}<br>redirect: ${esc((c.redirectUris || []).join(", "))}<br>status: ${c.approved ? "dipercayai (client_credentials boleh)" : "belum dipercaya"}</div><small>${esc(c.createdAt)}</small>
@@ -831,6 +843,13 @@ $("#confirmExec").onclick = async () => {
 };
 $("#killBtn").onclick = () => openConfirm("kill");
 $("#shutdownBtn").onclick = () => openConfirm("stop");
+$("#clearApprBtn").onclick = async () => {
+  if (!confirm("Bersihkan kartu Persetujuan?\n\n- Semua persetujuan yang menunggu akan DITOLAK (aksi agent terkait gagal)\n- Permintaan OAuth pending ditolak\n- Client dinamis terdaftar beserta tokennya dihapus")) return;
+  await api("/api/approvals/clear", { method: "POST", body: "{}" }).catch(() => {});
+  await api("/api/oauth/pending/clear", { method: "POST", body: "{}" }).catch(() => {});
+  await api("/api/oauth/clients/clear", { method: "POST", body: "{}" }).catch(() => {});
+  refreshSide();
+};
 $("#copyUrlBtn").onclick = () => navigator.clipboard?.writeText(conn.publicMcpUrl || conn.localMcpUrl || "");
 $("#copyTokBtn").onclick = () => navigator.clipboard?.writeText(conn.token || "");
 $("#testBtn").onclick = async () => {
