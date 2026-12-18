@@ -62,6 +62,8 @@ export const ProjectConfigSchema = z.object({
   // OAuth (untuk Gemini): discovery + DCR + authorization-code+PKCE.
   // false = hanya Bearer token statis / secret-path yang diterima di /mcp.
   oauthEnabled: z.boolean().optional(),
+  // false: matikan jalur secret-path /mcp/<token> (token ikut terekam di log URL; default true hanya untuk kompatibilitas).
+  allowSecretPath: z.boolean().optional(),
   tasks: z.record(z.string(), TaskDefSchema).default({}),
   policy: z.record(z.string(), PolicyValue).default({}),
   limits: z

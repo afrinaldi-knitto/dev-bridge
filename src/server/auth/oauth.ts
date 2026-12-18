@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { globalConfigDir } from "./token.js";
 
@@ -74,6 +74,7 @@ interface TokenRecord {
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const rand = (n = 32) => randomBytes(n).toString("base64url");
 const ACCESS_TTL_MS = 3600_000;
+const REFRESH_TTL_MS = 90 * 24 * 3600 * 1000;
 const CODE_TTL_MS = 120_000;
 const PENDING_TTL_MS = 600_000;
 const GOOGLE_REDIRECT_HOSTS = new Set(["oauth-redirect.googleusercontent.com"]);
@@ -129,6 +130,10 @@ export class OAuthService {
     let tokensChanged = false;
     for (const [h, r] of this.accessTokens) {
       if (r.expiresAt && r.expiresAt < now) { this.accessTokens.delete(h); tokensChanged = true; }
+    }
+    for (const [h, r] of this.refreshTokens) {
+      if (!r.expiresAt) { r.expiresAt = now + REFRESH_TTL_MS; tokensChanged = true; } // token lama: grandfather 90 hari dari sekarang
+      else if (r.expiresAt < now) { this.refreshTokens.delete(h); tokensChanged = true; }
     }
     for (const [code, r] of this.codes) {
       if (r.expiresAt < now) this.codes.delete(code);
@@ -379,7 +384,7 @@ export class OAuthService {
     let refresh = existingRefresh;
     if (withRefresh && !refresh) {
       refresh = rand(32);
-      this.refreshTokens.set(hash(refresh), { clientId, scope, createdAt: now });
+      this.refreshTokens.set(hash(refresh), { clientId, scope, createdAt: now, expiresAt: Date.now() + REFRESH_TTL_MS });
     }
     this.persistTokens();
     return {
@@ -422,6 +427,11 @@ export class OAuthService {
     this.requireClient(args.clientId, args.clientSecret);
     const rec = this.refreshTokens.get(hash(args.refreshToken));
     if (!rec || rec.clientId !== args.clientId) throw new OAuthError("invalid_grant", 400, "refresh_token tidak valid.");
+    if (rec.expiresAt && rec.expiresAt < Date.now()) {
+      this.refreshTokens.delete(hash(args.refreshToken));
+      this.persistTokens();
+      throw new OAuthError("invalid_grant", 400, "refresh_token kedaluwarsa — lakukan persetujuan ulang.");
+    }
     // TIDAK BEROTASI: refresh token yang sama dikembalikan apa adanya (syarat Gemini).
     return this.mintTokens(args.clientId, rec.scope, true, args.refreshToken);
   }
@@ -485,5 +495,3 @@ export function loadOrCreateOAuthSecretSync(): string {
   }
   return secret;
 }
-
-export { existsSync };

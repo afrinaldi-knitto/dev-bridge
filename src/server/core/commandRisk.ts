@@ -76,7 +76,7 @@ const RISKY: { re: RegExp; why: string }[] = [
   { re: /\b(move|mv|ren|rename|Move-Item|Copy-Item|cp|copy)\b/i, why: "memindah/menyalin file" },
   { re: /\b(mkdir|md|New-Item)\b/i, why: "membuat direktori/file" },
   { re: /\b(Set-Content|Out-File|Add-Content|Remove-Item|tee|sc)\b/i, why: "menulis/menghapus via cmdlet shell" },
-  { re: />>?\s*\S/, why: "redirect tulis (>)" },
+  { re: /\d*>>?(?![>&])\s*(?!\d)\S/, why: "redirect tulis (>)" },
   { re: /\b(npm|pnpm|yarn|bun)\s+(install|i|ci|add|remove|rm|uninstall|un|update|up|upgrade|init|create|link|rebuild|publish)\b/i, why: "ubah dependensi (install/add/remove)" },
   { re: /\b(rg|ripgrep)(\.exe)?\b[^|;&]*--(pre|hostname-bin)\b/i, why: "ripgrep menjalankan perintah eksternal (--pre)" },
   { re: /\b(pip|pip3|uv|poetry|conda|gem|cargo|go|apt|apt-get|brew|winget|choco|scoop|dnf|yum|pacman)\b[^|;&]*\b(install|add|remove|update|upgrade|uninstall)\b/i, why: "install/ubah paket sistem" },
@@ -119,6 +119,8 @@ function splitSegments(text: string): string[] {
     if (c === "\\" && !inSingle) { cur += c; escaped = true; continue; }
     if (c === "'" && !inDouble) { inSingle = !inSingle; cur += c; continue; }
     if (c === '"' && !inSingle) { inDouble = !inDouble; cur += c; continue; }
+    // "2>&1" adalah satu operator redirect, bukan pemisah perintah.
+    if (c === "&" && (text[i - 1] === ">" || text[i + 1] === ">")) { cur += c; continue; }
     if (!inSingle && !inDouble && (c === "&" || c === "|" || c === ";" || c === "\n")) {
       out.push(cur);
       cur = "";

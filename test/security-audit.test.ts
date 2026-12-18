@@ -112,6 +112,7 @@ describe("SEC-02 klasifikasi risiko per-segmen", () => {
     expect(d("node script.js", "node")).toBe("ask");
     expect(d("python render.py", "python")).toBe("ask");
     expect(d("node --check script.js", "node")).toBe("allow");
+    expect(d("npm --version 2>&1")).toBe("allow");
   });
 });
 
@@ -357,5 +358,35 @@ describe("F6 checkpoint serial, restore symlink-safe, batas ukuran, non-UTF8", (
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("F9 read menolak file >50MB sebagai TOO_LARGE", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f9-"));
+    try {
+      await writeFile(path.join(root, "huge.txt"), Buffer.alloc(50_000_001, 0x61));
+      const files = new FileService(root, { limits: { ...DEFAULT_LIMITS }, denylist: [], checkpoints: new CheckpointStore(root), bus: new EventBus(), autoCheckpoint: false });
+      await expect(files.read("huge.txt")).rejects.toMatchObject({ code: "TOO_LARGE" });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("F9 refresh token expiry", () => {
+  it("refresh token baru punya expiresAt; yang kedaluwarsa ditolak dan dihapus", async () => {
+    const { createHash } = await import("node:crypto");
+    const svc = new OAuthService({ enabled: true, staticClientId: "devbridge", staticSecret: "s".repeat(32) });
+    const verifier = "v".repeat(50);
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const url = svc.approveImmediately({ clientId: "devbridge", redirectUri: "https://oauth-redirect.googleusercontent.com/r/x", codeChallenge: challenge, scope: "mcp offline_access" });
+    const code = new URL(url).searchParams.get("code")!;
+    const minted: any = svc.exchangeCode({ code, clientId: "devbridge", clientSecret: "s".repeat(32), codeVerifier: verifier });
+    expect(typeof minted.refresh_token).toBe("string");
+    const rec: any = [...(svc as any).refreshTokens.values()][0];
+    expect(rec.expiresAt).toBeGreaterThan(Date.now());
+    rec.expiresAt = Date.now() - 1000;
+    expect(() => svc.refreshAccess({ refreshToken: minted.refresh_token, clientId: "devbridge", clientSecret: "s".repeat(32) }))
+      .toThrow(expect.objectContaining({ error: "invalid_grant" }));
+    expect((svc as any).refreshTokens.size).toBe(0);
   });
 });

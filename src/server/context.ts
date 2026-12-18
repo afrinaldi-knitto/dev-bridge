@@ -84,6 +84,7 @@ async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } =
   ctx.config.autoCheckpoint = cfg.autoCheckpoint ?? false;
   ctx.config.autoVerify = cfg.autoVerify ?? true;
   ctx.config.verify = cfg.verify;
+  ctx.config.allowSecretPath = cfg.allowSecretPath ?? true;
   ctx.config.denylist = cfg.denylist;
   if (opts.reloadSecurity) {
     ctx.config.securityProfile = cfg.securityProfile ?? "dev";

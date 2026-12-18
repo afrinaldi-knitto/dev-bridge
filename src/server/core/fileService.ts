@@ -153,6 +153,14 @@ export class FileService {
   async read(userPath: string, startLine?: number, endLine?: number, source: "agent" | "ui" = "agent", maxChars?: number, ifVersion?: string): Promise<ReadResult> {
     void source;
     const abs = await this.safe(userPath);
+    // Tolak file raksasa di muka (stat) — jangan muat puluhan MB ke memori untuk dipotong.
+    const st = await stat(abs).catch((e: any) => {
+      if (e?.code === "ENOENT") throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${userPath}`);
+      throw e;
+    });
+    if (st.size > 50_000_000) {
+      throw new ToolError("TOO_LARGE", `file terlalu besar untuk dibaca sebagai teks (${st.size} byte)`, { hint: "Gunakan search untuk potongan teks, atau read_binary_file untuk file biner besar." });
+    }
     let raw: string;
     try {
       raw = decodeUtf8Strict(await readFile(abs), this.rel(abs));

@@ -73,6 +73,7 @@ export function mountMcp(app: Express, ctx: Ctx) {
   app.post("/mcp", rateLimit(), mcpAuth(ctx), json, handler);
   // Fallback secret-path: /mcp/<token>
   app.post("/mcp/:secret", rateLimit(), (req, res, next) => {
+    if (ctx.config.allowSecretPath === false) return res.status(404).json({ error: "not_found", hint: "Secret-path dimatikan (allowSecretPath=false). Gunakan header Authorization Bearer atau OAuth." });
     if (req.params.secret && tokenMatches(req.params.secret, ctx.token)) return next();
     return res.status(401).json({ error: "unauthorized" });
   }, json, handler);

@@ -719,10 +719,15 @@ export function buildServer(ctx: Ctx): McpServer {
     const entryCandidates = ["src/index.ts", "src/index.tsx", "index.ts", "src/main.ts", "src/main.tsx", "main.ts", "src/App.tsx", "app.py", "main.py", "index.html"];
     const gi = await gitInfo(ctx.root);
     const changed = gi.isRepo ? await changedFiles(ctx.root, 200) : { files: [] as string[], truncated: false };
+    // Penanda dihitung dari KOMENTAR saja, dan file yang memuat pola itu sebagai
+    // instruksi/katalog (buildServer/projectRules) tidak ikut terhitung.
+    const markerHits = (await ctx.files.search("(//|#|/\\*)\\s*(TODO|FIXME|shortcut:)", { regex: true, maxResults: 500 })) as { path: string; text: string }[];
+    const markerCount = (term: string) =>
+      markerHits.filter((h) => !/(^|\/)(buildServer|projectRules)\.ts$/.test(h.path) && h.text.includes(term)).length;
     const markers = {
-      shortcut: (await ctx.files.search("shortcut:", { maxResults: 500 })).length,
-      todo: (await ctx.files.search("TODO", { maxResults: 500 })).length,
-      fixme: (await ctx.files.search("FIXME", { maxResults: 500 })).length,
+      shortcut: markerCount("shortcut:"),
+      todo: markerCount("TODO"),
+      fixme: markerCount("FIXME"),
     };
     const verify = a.verify_level && a.verify_level !== "none"
       ? await runVerifyLevel({ tasks: ctx.tasks, config: ctx.config }, a.verify_level as VerifyLevel)

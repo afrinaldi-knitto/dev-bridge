@@ -40,6 +40,7 @@ export async function loadProjectConfig(root: string): Promise<ProjectConfig> {
     securityProfile: p.securityProfile ?? "dev",
     verify: p.verify,
     oauthEnabled: p.oauthEnabled ?? true,
+    allowSecretPath: p.allowSecretPath ?? true,
     tasks: p.tasks ?? {},
     policy: { ...DEFAULT_POLICY, ...(p.policy ?? {}) },
     limits: { ...DEFAULT_LIMITS, ...(p.limits ?? {}) },
