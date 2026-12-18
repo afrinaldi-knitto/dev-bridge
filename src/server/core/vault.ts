@@ -84,7 +84,7 @@ export class VaultStore {
   private persist() {
     try {
       mkdirSync(path.dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) }, null, 2), "utf8");
+      writeFileSync(this.file, JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) }, null, 2), { encoding: "utf8", mode: 0o600 });
       try { chmodSync(this.file, 0o600); } catch { /* Windows: ACL profil yang berlaku */ }
     } catch {
       /* best-effort */

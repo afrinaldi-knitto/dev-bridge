@@ -149,6 +149,11 @@ describe("SEC-05 redaksi format token umum", () => {
     expect(redactSecrets(`key ${key}`)).toContain("[REDACTED]");
     expect(redactSecrets("token ghp_1234567890abcdefghij")).not.toContain("ghp_1234567890abcdefghij");
     expect(redactSecrets("Bearer abc.def.ghi")).toContain("[REDACTED]");
+    // Format JSON: nilai kunci sensitif ikut teredaksi, struktur JSON tetap valid.
+    const jsonRedacted = redactSecrets('{"oauthClientSecret": "abc123", "name": "devbridge"}');
+    expect(jsonRedacted).not.toContain("abc123");
+    expect(jsonRedacted).toContain("[REDACTED]");
+    expect(() => JSON.parse(jsonRedacted)).not.toThrow();
   });
 });
 

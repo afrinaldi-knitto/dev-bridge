@@ -36,7 +36,7 @@ export async function persistGlobal(patch: Record<string, unknown>): Promise<voi
     /* abaikan */
   }
   const next = { ...cur, ...patch };
-  await writeFile(file, JSON.stringify(next, null, 2), "utf8");
+  await writeFile(file, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
   try {
     await chmod(file, 0o600);
   } catch {

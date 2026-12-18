@@ -116,7 +116,7 @@ export class OAuthService {
   private writeJson(file: string, data: unknown) {
     try {
       mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
+      writeFileSync(file, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
       try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
     } catch {
       /* best-effort (direktori home tidak dapat ditulis) */
@@ -478,7 +478,7 @@ export function loadOrCreateOAuthSecretSync(): string {
     } catch {
       /* abaikan */
     }
-    writeFileSync(file, JSON.stringify({ ...cur, oauthClientSecret: secret }, null, 2), "utf8");
+    writeFileSync(file, JSON.stringify({ ...cur, oauthClientSecret: secret }, null, 2), { encoding: "utf8", mode: 0o600 });
     try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
   } catch {
     /* fallback: secret ephemeral sesi ini */
