@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 
 export class GuardError extends Error {
@@ -88,11 +88,15 @@ export async function resolveSafeDetailed(root: string, userPath: string, denyli
   const abs = path.resolve(realRoot, userPath);
   if (!isInside(realRoot, abs)) throw new GuardError("OUTSIDE_ROOT", `path di luar root: ${userPath}`);
 
+  // Path ASLI: realpath ancestor terdekat + sisa path. Semua cek deny/write-deny
+  // sesudah ini bekerja pada nama asli — symlink ke .env dan alias 8.3 (GIT~1)
+  // menjadi nama panjangnya dan tertangkap denylist.
+  let finalPath = abs;
   let probe = abs;
   for (;;) {
     try {
       const real = await realpath(probe);
-      const finalPath = path.join(real, path.relative(probe, abs));
+      finalPath = path.join(real, path.relative(probe, abs));
       if (!isInside(realRoot, finalPath)) throw new GuardError("OUTSIDE_ROOT", "symlink keluar root");
       break;
     } catch (e: any) {
@@ -104,20 +108,19 @@ export async function resolveSafeDetailed(root: string, userPath: string, denyli
     }
   }
 
-  const rel = path.relative(realRoot, abs).split(path.sep).join("/");
+  const rel = path.relative(realRoot, finalPath).split(path.sep).join("/");
+  // Windows: segmen berakhiran titik/spasi dan alternate data stream (":") adalah
+  // alias OS untuk nama yang sama (".env.", ".env ", ".env::$DATA") — tolak pada path asli.
+  if (process.platform === "win32" && rel) {
+    for (const seg of rel.split("/")) {
+      if (seg.endsWith(".") || seg.endsWith(" ") || seg.includes(":")) {
+        throw new GuardError("DENIED_PATH", `segmen path tidak valid di Windows: ${JSON.stringify(seg)}`);
+      }
+    }
+  }
   if (rel && isDenied(rel, denylist)) throw new GuardError("DENIED_PATH", `akses ke ${rel} dilarang (rahasia)`);
 
-  // Jika target ada dan berupa direktori/file, pastikan realpath akhirnya juga di dalam root.
-  try {
-    const st = await stat(abs);
-    void st;
-    const real = await realpath(abs);
-    if (!isInside(realRoot, real)) throw new GuardError("OUTSIDE_ROOT", "symlink keluar root");
-  } catch (e: any) {
-    if (e instanceof GuardError) throw e;
-    if (e?.code !== "ENOENT") throw e;
-  }
-  return { abs, realRoot };
+  return { abs: finalPath, realRoot };
 }
 
 export function relPosix(root: string, abs: string): string {
