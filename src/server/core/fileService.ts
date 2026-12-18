@@ -49,6 +49,15 @@ interface BinaryUploadSession {
   expiresAt: number;
 }
 
+/** Decode UTF-8 secara ketat: byte non-UTF-8 akan rusak diam-diam bila dibaca sebagai teks biasa. */
+export function decodeUtf8Strict(buf: Buffer, rel: string): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+  } catch {
+    throw new ToolError("NOT_TEXT", `file bukan teks UTF-8 valid: ${rel}`, { hint: "Gunakan read_binary_file untuk membaca dan write_binary_file untuk menulis file biner." });
+  }
+}
+
 /** Decode base64 (standar atau URL-safe, boleh berisi whitespace) dengan validasi ketat. */
 export function decodeBase64Strict(input: string, maxDecodedBytes: number): Buffer {
   const clean = input.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
@@ -146,7 +155,7 @@ export class FileService {
     const abs = await this.safe(userPath);
     let raw: string;
     try {
-      raw = await readFile(abs, "utf8");
+      raw = decodeUtf8Strict(await readFile(abs), this.rel(abs));
     } catch (e: any) {
       if (e?.code === "ENOENT") throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${userPath}`);
       throw e;
@@ -201,7 +210,7 @@ export class FileService {
     this.assertWritable(rel, source);
     let existing: string | null = null;
     try {
-      existing = await readFile(abs, "utf8");
+      existing = decodeUtf8Strict(await readFile(abs), rel);
     } catch (e: any) {
       if (e?.code !== "ENOENT") throw e;
     }
@@ -246,7 +255,7 @@ export class FileService {
     this.assertWritable(rel, source);
     let raw: string;
     try {
-      raw = await readFile(abs, "utf8");
+      raw = decodeUtf8Strict(await readFile(abs), rel);
     } catch (e: any) {
       if (e?.code === "ENOENT") throw new ToolError("NOT_FOUND", `file tidak ditemukan: ${rel}`);
       throw e;

@@ -62,6 +62,7 @@ export const DEFAULT_LIMITS = {
   maxWriteBytes: 2_097_152,
   maxBinaryBytes: 67_108_864,
   maxChunkBytes: 1_048_576,
+  maxBackupTotalBytes: 2_147_483_648,
 };
 
 export function defaultProjectConfig(): ProjectConfig {

@@ -1,6 +1,6 @@
 // Regression test permanen untuk temuan docs/AUDIT_REPORT.md (SEC-01 s.d. SEC-07).
 // Setiap assertion di sini memastikan celah tersebut DITOLAK/diblokir.
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -268,5 +268,89 @@ describe("F5 UI lokal: origin persis + sec-fetch + redirect loopback + PKCE", ()
       .toThrow(expect.objectContaining({ error: "invalid_request" }));
     expect(() => svc.validateAuthorizeParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:9999/cb", code_challenge: "abc", code_challenge_method: "S256" }))
       .not.toThrow();
+  });
+});
+
+describe("F6 checkpoint serial, restore symlink-safe, batas ukuran, non-UTF8", () => {
+  it("dua ensureSessionCheckpoint paralel menghasilkan manifest utuh berisi keduanya", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f6-"));
+    try {
+      await writeFile(path.join(root, "a.txt"), "A\n", "utf8");
+      await writeFile(path.join(root, "b.txt"), "B\n", "utf8");
+      const store = new CheckpointStore(root);
+      const [idA, idB] = await Promise.all([
+        store.ensureSessionCheckpoint("a.txt", path.join(root, "a.txt")),
+        store.ensureSessionCheckpoint("b.txt", path.join(root, "b.txt")),
+      ]);
+      expect(idA).toBe(idB);
+      const m = await store.readManifest(idA);
+      expect(m.backups).toContain("a.txt");
+      expect(m.backups).toContain("b.txt");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("str_replace pada file non-UTF-8 ditolak NOT_TEXT dan file tidak berubah", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f6b-"));
+    try {
+      const original = Buffer.from([0xe9, 0x41, 0x0a]);
+      await writeFile(path.join(root, "bin.dat"), original);
+      const files = new FileService(root, { limits: { ...DEFAULT_LIMITS }, denylist: [], checkpoints: new CheckpointStore(root), bus: new EventBus(), autoCheckpoint: false });
+      await expect(files.strReplace("bin.dat", "A", "Z")).rejects.toMatchObject({ code: "NOT_TEXT" });
+      await expect(files.read("bin.dat")).rejects.toMatchObject({ code: "NOT_TEXT" });
+      expect((await readFile(path.join(root, "bin.dat"))).equals(original)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("restore dengan symlink keluar root ditolak dan target luar tidak tersentuh", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f6c-"));
+    const root = path.join(base, "proj");
+    const outsideDir = path.join(base, "outside");
+    await mkdir(root, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    await writeFile(path.join(outsideDir, "victim.txt"), "AMAN", "utf8");
+    try {
+      await symlink(outsideDir, path.join(root, "dirlink"), "dir");
+    } catch {
+      await rm(base, { recursive: true, force: true });
+      return; // Windows tanpa privilege symlink: lewati
+    }
+    try {
+      const store = new CheckpointStore(root);
+      const id = await store.createManual();
+      const filesDir = path.join(root, ".devbridge", "backups", id, "files", "dirlink");
+      await mkdir(filesDir, { recursive: true });
+      await writeFile(path.join(filesDir, "victim.txt"), "JAHAT", "utf8");
+      await writeFile(path.join(root, ".devbridge", "backups", id, "manifest.json"), JSON.stringify({
+        id, createdAt: new Date().toISOString(), backups: ["dirlink/victim.txt"], created: [], deleted: [],
+      }), "utf8");
+      await expect(store.restore(id)).rejects.toMatchObject({ code: "OUTSIDE_ROOT" });
+      expect(await readFile(path.join(outsideDir, "victim.txt"), "utf8")).toBe("AMAN");
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("prune membuang checkpoint tertua sampai total ukuran di bawah batas", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f6d-"));
+    try {
+      const backupsDir = path.join(root, ".devbridge", "backups");
+      for (let i = 0; i < 3; i++) {
+        const id = `2026-01-01T00-00-0${i}-000`;
+        await mkdir(path.join(backupsDir, id, "files"), { recursive: true });
+        await writeFile(path.join(backupsDir, id, "files", "blob.bin"), Buffer.alloc(1000, 0x61));
+        await writeFile(path.join(backupsDir, id, "manifest.json"), JSON.stringify({
+          id, createdAt: "2026-01-01T00:00:00.000Z", backups: ["blob.bin"], created: [], deleted: [],
+        }), "utf8");
+      }
+      const store = new CheckpointStore(root, 2500);
+      await store.prune({ keep: 20 });
+      expect((await store.list()).length).toBe(2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

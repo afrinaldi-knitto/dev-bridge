@@ -78,9 +78,10 @@ describe("edit langsung (autoCheckpoint mati, default)", () => {
 });
 
 describe("FileService write/delete + checkpoint", () => {
-  it("agent BOLEH menulis devbridge.config.json (task dikelola agent sendiri)", async () => {
+  it("agent TIDAK boleh menulis devbridge.config.json langsung (F1); UI boleh", async () => {
     const { files, root } = await setup("x\n");
-    const r = await files.write("devbridge.config.json", "{ \"tasks\": {} }\n");
+    await expect(files.write("devbridge.config.json", "{ \"tasks\": {} }\n")).rejects.toMatchObject({ code: "DENIED_PATH" });
+    const r = await files.write("devbridge.config.json", "{ \"tasks\": {} }\n", undefined, false, "ui");
     expect(r.path).toBe("devbridge.config.json");
     expect(await readFile(path.join(root, "devbridge.config.json"), "utf8")).toContain("tasks");
   });

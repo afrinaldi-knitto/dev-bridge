@@ -224,7 +224,7 @@ export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "as
 
 export function createContext(opts: { root: string; config: ProjectConfig; token: string; port: number }): Ctx {
   const bus = new EventBus();
-  const checkpoints = new CheckpointStore(opts.root);
+  const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
   const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus);
   const activity = new ActivityLog(opts.root, bus);
   const files = new FileService(opts.root, {

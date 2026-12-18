@@ -73,6 +73,8 @@ export const ProjectConfigSchema = z.object({
       // Default 64 MB total per file; naikkan (mis. 524288000 = 500 MB) di devbridge.config.json untuk video besar.
       maxBinaryBytes: z.number().int().positive().default(67_108_864),
       maxChunkBytes: z.number().int().positive().default(1_048_576),
+      // Batas total ukuran .devbridge/backups; prune membuang checkpoint tertua melewati ini.
+      maxBackupTotalBytes: z.number().int().positive().default(2_147_483_648),
     })
     .default({}),
   denylist: z.array(z.string()).optional(),

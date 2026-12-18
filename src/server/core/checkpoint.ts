@@ -1,7 +1,8 @@
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ignorePkg from "ignore";
-import { ToolError } from "./pathGuard.js";
+import { ToolError, resolveSafeDetailed } from "./pathGuard.js";
+import { atomicWrite } from "./atomicWrite.js";
 
 // `ignore` memakai export gaya CJS; normalisasi agar aman di ESM/NodeNext.
 const ignore: any = (ignorePkg as any)?.default ?? (ignorePkg as any);
@@ -74,7 +75,15 @@ function assertSafeTrashRel(rel: unknown): string {
 export class CheckpointStore {
   private sessionId: string | null = null;
   private lastMutationAt = 0;
-  constructor(private root: string) {}
+  constructor(private root: string, private maxTotalBytes = 2 * 1024 * 1024 * 1024) {}
+
+  /** Antrean serial: read-modify-write manifest tidak pernah berjalan bersamaan. */
+  private chain: Promise<unknown> = Promise.resolve();
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => {});
+    return run;
+  }
   private dir() {
     return path.join(this.root, ".devbridge", "backups");
   }
@@ -90,16 +99,6 @@ export class CheckpointStore {
 
   private newId(): string {
     return new Date().toISOString().replace(/[:.]/g, "-");
-  }
-
-  /** Path absolut di dalam root dari relPosix yang sudah tervalidasi; lempar bila keluar. */
-  private absInRoot(relPosix: string): string {
-    const abs = path.resolve(this.root, ...relPosix.split("/"));
-    const rel = path.relative(path.resolve(this.root), abs);
-    if (rel.startsWith("..") || path.isAbsolute(rel)) {
-      throw new ToolError("INVALID_CHECKPOINT", `path manifest keluar root: ${relPosix}`);
-    }
-    return abs;
   }
 
   private validateManifest(m: CheckpointManifest): CheckpointManifest {
@@ -122,7 +121,8 @@ export class CheckpointStore {
   private async writeManifest(m: CheckpointManifest) {
     this.validateManifest(m);
     await mkdir(this.cpDir(m.id), { recursive: true });
-    await writeFile(this.manifestPath(m.id), JSON.stringify(m, null, 2), "utf8");
+    // Atomik: pembaca tidak pernah melihat manifest setengah jadi.
+    await atomicWrite(this.manifestPath(m.id), JSON.stringify(m, null, 2));
   }
 
   /** Salin satu file ke dalam backup; kembalikan false bila dilewati (terlalu besar). */
@@ -163,7 +163,11 @@ export class CheckpointStore {
 
   /** Checkpoint sesi: dipakai ulang bila mutasi terakhir < 30 detik lalu. */
   async ensureSessionCheckpoint(relPosix: string, absPath: string): Promise<string> {
-    if (!relPosix || relPosix === ".") return this.sessionId ?? this.createManual(); // root selalu ada
+    return this.serial(() => this.ensureSessionCheckpointLocked(relPosix, absPath));
+  }
+
+  private async ensureSessionCheckpointLocked(relPosix: string, absPath: string): Promise<string> {
+    if (!relPosix || relPosix === ".") return this.sessionId ?? (await this.createManualLocked()); // root selalu ada
     assertSafeRel(relPosix);
     const now = Date.now();
     if (!this.sessionId || now - this.lastMutationAt > 30_000) {
@@ -195,6 +199,10 @@ export class CheckpointStore {
 
   /** Catat file yang baru dibuat sebagai hasil operasi (mis. tujuan move_path). */
   async noteCreated(relPosix: string): Promise<void> {
+    return this.serial(() => this.noteCreatedLocked(relPosix));
+  }
+
+  private async noteCreatedLocked(relPosix: string): Promise<void> {
     if (!relPosix || relPosix === ".") return;
     assertSafeRel(relPosix);
     if (!this.sessionId) return;
@@ -210,6 +218,10 @@ export class CheckpointStore {
   }
 
   async noteDeleted(relPosix: string, trashRel: string) {
+    return this.serial(() => this.noteDeletedLocked(relPosix, trashRel));
+  }
+
+  private async noteDeletedLocked(relPosix: string, trashRel: string) {
     assertSafeRel(relPosix);
     assertSafeTrashRel(trashRel);
     if (!this.sessionId) return;
@@ -223,6 +235,10 @@ export class CheckpointStore {
   }
 
   async createManual(): Promise<string> {
+    return this.serial(() => this.createManualLocked());
+  }
+
+  private async createManualLocked(): Promise<string> {
     const id = this.newId();
     await this.writeManifest({ id, createdAt: new Date().toISOString(), backups: [], created: [], deleted: [] });
     this.sessionId = id;
@@ -245,7 +261,11 @@ export class CheckpointStore {
    * dan total. Nol token karena isinya tidak pernah dikirim ke agent.
    */
   async snapshotAll(): Promise<{ id: string; files: number; skippedLarge: string[]; bytes: number }> {
-    const id = await this.createManual();
+    return this.serial(() => this.snapshotAllLocked());
+  }
+
+  private async snapshotAllLocked(): Promise<{ id: string; files: number; skippedLarge: string[]; bytes: number }> {
+    const id = await this.createManualLocked();
     const m = await this.readManifest(id);
     m.fullSnapshot = true;
     const skippedLarge: string[] = [];
@@ -282,12 +302,16 @@ export class CheckpointStore {
     await walk(this.root, "");
     m.skippedLarge = skippedLarge;
     await this.writeManifest(m);
-    await this.prune().catch(() => {});
+    await this.pruneLocked().catch(() => {});
     return { id, files: m.backups.length, skippedLarge, bytes: totalBytes };
   }
 
   /** Retensi: simpan `keep` checkpoint terbaru, buang trash lebih tua dari `maxTrashAgeMs`. */
   async prune(opts: { keep?: number; maxTrashAgeMs?: number } = {}): Promise<{ removedCheckpoints: number; removedTrash: number }> {
+    return this.serial(() => this.pruneLocked(opts));
+  }
+
+  private async pruneLocked(opts: { keep?: number; maxTrashAgeMs?: number } = {}): Promise<{ removedCheckpoints: number; removedTrash: number }> {
     const keep = opts.keep ?? 20;
     const maxTrashAgeMs = opts.maxTrashAgeMs ?? 30 * 24 * 3600 * 1000;
     let removedCheckpoints = 0;
@@ -300,6 +324,38 @@ export class CheckpointStore {
       }
     } catch {
       /* belum ada backup */
+    }
+    // Batas total ukuran backup: buang yang tertua sampai di bawah batas.
+    try {
+      const dirSize = async (dir: string): Promise<number> => {
+        let total = 0;
+        const stack = [dir];
+        while (stack.length) {
+          const d = stack.pop()!;
+          for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) stack.push(p);
+            else if (e.isFile()) total += (await stat(p).catch(() => null))?.size ?? 0;
+          }
+        }
+        return total;
+      };
+      const names = (await readdir(this.dir())).filter((n) => ID_RE.test(n)).sort().reverse(); // terbaru dulu
+      const sizes = new Map<string, number>();
+      let total = 0;
+      for (const name of names) {
+        const sz = await dirSize(path.join(this.dir(), name));
+        sizes.set(name, sz);
+        total += sz;
+      }
+      for (let i = names.length - 1; i >= 0 && total > this.maxTotalBytes; i--) {
+        const name = names[i]!;
+        await rm(path.join(this.dir(), name), { recursive: true, force: true }).catch(() => {});
+        total -= sizes.get(name) ?? 0;
+        removedCheckpoints++;
+      }
+    } catch {
+      /* abaikan */
     }
     let removedTrash = 0;
     const cutoff = new Date(Date.now() - maxTrashAgeMs).toISOString().replace(/[:.]/g, "-");
@@ -374,14 +430,18 @@ export class CheckpointStore {
   }
 
   async restore(id: string): Promise<{ restored: string[]; removed: string[]; swept?: number }> {
+    return this.serial(() => this.restoreLocked(id));
+  }
+
+  private async restoreLocked(id: string): Promise<{ restored: string[]; removed: string[]; swept?: number }> {
     const m = await this.readManifest(id); // tervalidasi: id + semua rel aman
     const restored: string[] = [];
 
     // 1) Kembalikan file yang dihapus (dari trash) lebih dulu.
     for (const d of m.deleted) {
       const src = path.join(this.root, ...d.trash.split("/"));
-      const dest = this.absInRoot(d.rel);
       try {
+        const dest = (await resolveSafeDetailed(this.root, d.rel, [])).abs;
         await rm(dest, { recursive: true, force: true });
         await mkdir(path.dirname(dest), { recursive: true });
         await rename(src, dest);
@@ -394,7 +454,8 @@ export class CheckpointStore {
     // 2) Kembalikan isi lama semua file yang di-backup.
     for (const rel of m.backups) {
       const src = path.join(this.filesDir(m.id), ...rel.split("/"));
-      const dest = this.absInRoot(rel);
+      // Path asli: symlink di dalam root yang menunjuk keluar ditolak di sini.
+      const dest = (await resolveSafeDetailed(this.root, rel, [])).abs;
       const srcStat = await stat(src).catch(() => null);
       if (!srcStat) continue;
       await mkdir(path.dirname(dest), { recursive: true });
@@ -405,8 +466,8 @@ export class CheckpointStore {
     // 3) Hapus file yang dibuat setelah checkpoint sesi.
     const removed: string[] = [];
     for (const rel of m.created) {
-      const dest = this.absInRoot(rel);
       try {
+        const dest = (await resolveSafeDetailed(this.root, rel, [])).abs;
         await rm(dest, { recursive: true, force: true });
         removed.push(rel);
       } catch {
@@ -423,7 +484,7 @@ export class CheckpointStore {
       for (const rel of await this.currentProjectFiles()) {
         if (keep.has(rel)) continue;
         try {
-          await rm(this.absInRoot(rel), { force: true });
+          await rm((await resolveSafeDetailed(this.root, rel, [])).abs, { force: true });
           removed.push(rel);
           swept++;
         } catch {
