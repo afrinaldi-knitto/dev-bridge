@@ -12,9 +12,9 @@ export const TaskDefSchema = z.object({
   description: z.string().optional(),
   // nama argumen yang boleh diteruskan caller, mis. { pattern: "string" }.
   // Nilai divalidasi ketat di TaskRunner (hanya [A-Za-z0-9._\-/ ]).
-  argsSchema: z.record(z.enum(["string"])).optional(),
+  argsSchema: z.record(z.string(), z.enum(["string"])).optional(),
   // Env tambahan proses anak; nilai "vault:NAMA" diambil dari vault lokal server (model tidak melihat nilainya).
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 });
 export type TaskDef = z.infer<typeof TaskDefSchema>;
 
@@ -62,8 +62,8 @@ export const ProjectConfigSchema = z.object({
   // OAuth (untuk Gemini): discovery + DCR + authorization-code+PKCE.
   // false = hanya Bearer token statis / secret-path yang diterima di /mcp.
   oauthEnabled: z.boolean().optional(),
-  tasks: z.record(TaskDefSchema).default({}),
-  policy: z.record(PolicyValue).default({}),
+  tasks: z.record(z.string(), TaskDefSchema).default({}),
+  policy: z.record(z.string(), PolicyValue).default({}),
   limits: z
     .object({
       maxReadBytes: z.number().int().positive().default(262_144),
@@ -76,7 +76,7 @@ export const ProjectConfigSchema = z.object({
       // Batas total ukuran .devbridge/backups; prune membuang checkpoint tertua melewati ini.
       maxBackupTotalBytes: z.number().int().positive().default(2_147_483_648),
     })
-    .default({}),
+    .prefault({}),
   denylist: z.array(z.string()).optional(),
   tunnel: z
     .object({
