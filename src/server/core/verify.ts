@@ -1,0 +1,229 @@
+import type { ProjectConfig, VerifyStep } from "../config/schema.js";
+import type { TaskRunner } from "./taskRunner.js";
+import { classifyCommandRisk } from "./commandRisk.js";
+
+/**
+ * Verifikasi deterministik per profil (lapis 4 SOP): "project tidak broken dan
+ * tetap bisa dijalankan" dicek mesin, bukan bergantung ingatan agent.
+ *
+ * Profil dari devbridge.config.json blok `verify`:
+ * - quick/full: daftar langkah {task} atau {cmd,args}.
+ * - smoke: satu perintah panjang yang ditunggu sampai pola "siap" muncul / URL menjawab.
+ *
+ * Batas waktu total dijaga di bawah ambang pemutus Cloudflare Tunnel (~100 dtk):
+ * langkah yang belum selesai dikembalikan sebagai status running + job_id untuk di-poll.
+ */
+
+export type VerifyLevel = "quick" | "full" | "smoke";
+
+export interface VerifyDeps {
+  tasks: TaskRunner;
+  config: ProjectConfig;
+}
+
+export interface VerifyStepResult {
+  kind: "task" | "command";
+  label: string;
+  status: string;
+  exitCode: number | null;
+  job_id?: string;
+  outputTail?: string;
+  diagnostics?: unknown;
+}
+
+export interface VerifyResult {
+  level: VerifyLevel;
+  ok: boolean;
+  configured: boolean;
+  steps: VerifyStepResult[];
+  smoke?: {
+    ok: boolean;
+    ready: boolean;
+    waitedMs: number;
+    url?: string;
+    readyPattern?: string;
+    outputTail: string;
+  };
+  incomplete?: boolean;
+  note?: string;
+}
+
+const DEFAULT_BUDGET_MS = 80_000;
+
+function tail(s: unknown, n = 500): string {
+  const str = typeof s === "string" ? s : JSON.stringify(s ?? "");
+  return str.length > n ? str.slice(-n) : str;
+}
+
+function fallbackSteps(deps: VerifyDeps, level: VerifyLevel): VerifyStep[] {
+  const names = new Set(deps.tasks.listTasks().map((t) => t.name));
+  if (level === "quick") return names.has("typecheck") ? [{ task: "typecheck" }] : [];
+  if (level === "full") {
+    return ["typecheck", "test", "build"].filter((n) => names.has(n)).map((task) => ({ task }));
+  }
+  return [];
+}
+
+async function runStep(deps: VerifyDeps, step: VerifyStep, waitSeconds: number): Promise<VerifyStepResult> {
+  if (step.task) {
+    const r: any = await deps.tasks.run(step.task, {}, waitSeconds);
+    return {
+      kind: "task",
+      label: step.task,
+      status: String(r.status),
+      exitCode: (r.exitCode as number | null) ?? null,
+      job_id: r.job_id,
+      outputTail: tail(r.output),
+      diagnostics: r.diagnostics,
+    };
+  }
+  const label = `${step.cmd} ${(step.args ?? []).join(" ")}`.trim();
+  const r: any = await deps.tasks.runAdHoc({ cmd: step.cmd, args: step.args ?? [], timeoutMs: step.timeoutMs }, waitSeconds);
+  return {
+    kind: "command",
+    label,
+    status: String(r.status),
+    exitCode: (r.exitCode as number | null) ?? null,
+    job_id: r.job_id,
+    outputTail: tail(r.output),
+    diagnostics: r.diagnostics,
+  };
+}
+
+export interface VerifyOptions {
+  /**
+   * "manual" (default): dipanggil eksplisit lewat tool verify_project — langkah
+   *   risky boleh jalan (gerbangnya policy tool verify_project), deny tetap diblokir.
+   * "auto": dipicu server sendiri (autoVerify pasca-edit, tanpa interaksi manusia) —
+   *   hanya langkah yang klasifikasinya allow yang dijalankan; risky/deny di-skip
+   *   sebagai blocked-risk agar config yang ditulis agent tidak jadi eksekusi otomatis.
+   */
+  mode?: "manual" | "auto";
+}
+
+function riskBlock(deps: VerifyDeps, text: string, hint: string | undefined, mode: "manual" | "auto"): string[] | null {
+  const a = classifyCommandRisk(text, deps.config.securityProfile ?? "dev", hint);
+  if (a.decision === "deny") return a.reasons;
+  if (mode === "auto" && a.decision !== "allow") return a.reasons;
+  return null;
+}
+
+function stepCommandText(deps: VerifyDeps, step: VerifyStep): { text: string; hint?: string } {
+  if (step.task) {
+    const def = deps.tasks.listTasks().find((t) => t.name === step.task);
+    return def ? { text: `${def.cmd} ${def.args.join(" ")}`.trim(), hint: def.cmd } : { text: step.task };
+  }
+  return { text: `${step.cmd} ${(step.args ?? []).join(" ")}`.trim(), hint: step.cmd };
+}
+
+export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budgetMs = DEFAULT_BUDGET_MS, opts: VerifyOptions = {}): Promise<VerifyResult> {
+  const mode = opts.mode ?? "manual";
+  const startedAt = Date.now();
+  const deadline = startedAt + budgetMs;
+
+  if (level === "smoke") {
+    const def = deps.config.verify?.smoke;
+    if (!def) {
+      return {
+        level, ok: false, configured: false, steps: [],
+        note: "Belum ada profil smoke. Tambahkan blok verify.smoke di devbridge.config.json: {cmd, args, readyPattern|url, timeoutMs}.",
+      };
+    }
+    const smokeBlocked = riskBlock(deps, `${def.cmd} ${(def.args ?? []).join(" ")}`.trim(), def.cmd, mode);
+    if (smokeBlocked) {
+      return {
+        level, ok: false, configured: true, steps: [],
+        smoke: { ok: false, ready: false, waitedMs: 0, url: def.url, readyPattern: def.readyPattern, outputTail: `blocked-risk: ${smokeBlocked.join("; ")}` },
+        note: `Smoke diblokir klasifikasi risiko (${mode}): ${smokeBlocked.join("; ")}.`,
+      };
+    }
+    let pattern: RegExp | null = null;
+    if (def.readyPattern) {
+      try {
+        pattern = new RegExp(def.readyPattern);
+      } catch (e) {
+        return {
+          level, ok: false, configured: true, steps: [],
+          smoke: { ok: false, ready: false, waitedMs: 0, url: def.url, readyPattern: def.readyPattern, outputTail: `readyPattern tidak valid: ${(e as Error).message}` },
+          note: `readyPattern bukan regex yang valid: ${(e as Error).message}`,
+        };
+      }
+    }
+    const waitTotal = Math.min(def.timeoutMs ?? 60_000, Math.max(5_000, deadline - Date.now() - 2_000));
+    const started: any = await deps.tasks.runAdHoc({ cmd: def.cmd, args: def.args ?? [], timeoutMs: (def.timeoutMs ?? 60_000) + 10_000 }, 0);
+    const jobId = String(started.job_id);
+    const job = deps.tasks.getJob(jobId);
+    const t0 = Date.now();
+    let ready = false;
+    while (Date.now() - t0 < waitTotal) {
+      const out = job ? job.output.text() : "";
+      if (pattern && pattern.test(out)) { ready = true; break; }
+      if (def.url) {
+        try {
+          const r = await fetch(def.url, { signal: AbortSignal.timeout(2_000) });
+          void r;
+          ready = true;
+          break;
+        } catch {
+          /* belum siap */
+        }
+      }
+      if (job && job.status !== "running") {
+        // Perintah selesai sendiri: sukses hanya bila exit 0 dan (tanpa pola/URL, atau sudah ready).
+        if (!pattern && !def.url) ready = job.status === "done";
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const outputTail = tail(job ? job.output.text() : started.output);
+    if (def.stopAfter !== false && job && job.status === "running") deps.tasks.cancel(jobId);
+    return {
+      level, ok: ready, configured: true, steps: [],
+      smoke: { ok: ready, ready, waitedMs: Date.now() - t0, url: def.url, readyPattern: def.readyPattern, outputTail },
+      note: ready ? "Smoke siap." : "Smoke belum menyatakan siap dalam batas waktu (periksa outputTail).",
+    };
+  }
+
+  const configuredSteps = deps.config.verify?.[level];
+  const steps = configuredSteps && configuredSteps.length ? configuredSteps : fallbackSteps(deps, level);
+  if (!steps.length) {
+    return {
+      level, ok: false, configured: false, steps: [],
+      note: `Belum ada profil verify.${level} dan tidak ada task bawaan yang cocok. Tambahkan blok verify.${level} di devbridge.config.json, atau daftarkan task typecheck/test/build.`,
+    };
+  }
+
+  const results: VerifyStepResult[] = [];
+  let ok = true;
+  let incomplete = false;
+  for (const step of steps) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3_000) {
+      results.push({ kind: step.task ? "task" : "command", label: step.task ?? `${step.cmd ?? ""} ${(step.args ?? []).join(" ")}`.trim(), status: "skipped", exitCode: null, outputTail: "melewati batas waktu tool" });
+      ok = false;
+      incomplete = true;
+      break;
+    }
+    const { text: stepText, hint } = stepCommandText(deps, step);
+    const blocked = riskBlock(deps, stepText, hint, mode);
+    if (blocked) {
+      results.push({ kind: step.task ? "task" : "command", label: step.task ?? stepText, status: "blocked-risk", exitCode: null, outputTail: blocked.join("; ") });
+      ok = false;
+      continue;
+    }
+    const waitSeconds = Math.max(0, Math.min(55, Math.floor(remaining / 1000) - 5));
+    const r = await runStep(deps, step, waitSeconds);
+    results.push(r);
+    if (r.status === "running") {
+      ok = false;
+      incomplete = true;
+      break;
+    }
+    if (r.status !== "done" || r.exitCode !== 0) ok = false;
+  }
+
+  return {
+    level, ok, configured: true, steps: results,
+    ...(incomplete ? { incomplete: true, note: "Sebuah langkah masih berjalan (status running) — poll job_id-nya dengan get_task_output; jangan anggap gagal/lulus dulu." } : {}),
+  };
+}

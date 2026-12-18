@@ -16,6 +16,32 @@ import { defaultTasks } from "./core/projectInfo.js";
 import { OAuthService, loadOrCreateOAuthSecretSync } from "./auth/oauth.js";
 import { AgentStatusService } from "./core/agentStatus.js";
 import { ChangeService } from "./core/changes.js";
+import { VaultStore } from "./core/vault.js";
+import { refreshFreshPath } from "./core/commandEnv.js";
+import { runVerifyLevel } from "./core/verify.js";
+
+/** Status auto-verify server-side pasca-edit (dijadwalkan dari event file.changed agent/ui). */
+export interface AutoVerifyState {
+  status: "idle" | "pending" | "running" | "ok" | "failed";
+  updatedAt: string | null;
+  ok: boolean | null;
+  configured: boolean | null;
+  level: string;
+  note?: string;
+  schedule: () => void;
+  whenIdle: (timeoutMs?: number) => Promise<void>;
+}
+
+/** Sesi tugas dari begin_task/end_task: baseline + checkpoint + file yang tersentuh. */
+export interface TaskSession {
+  id: string;
+  label: string;
+  startedAt: string;
+  checkpointId: string | null;
+  gitHead: string | null;
+  changedAtStart: string[];
+  touchedFiles: string[];
+}
 
 export interface Ctx {
   root: string;
@@ -32,6 +58,9 @@ export interface Ctx {
   oauth: OAuthService;
   agentStatus: AgentStatusService;
   changes: ChangeService;
+  taskSessions: Map<string, TaskSession>;
+  vault: VaultStore;
+  autoVerify: AutoVerifyState;
   watcher?: FSWatcher;
   /** Stamp (mtime:ukuran) terakhir devbridge.config.json yang sudah dimuat — untuk live-reload task. */
   configStamp?: string;
@@ -39,7 +68,7 @@ export interface Ctx {
   onShutdownRequest?: () => void;
 }
 
-/** Terapkan config ter-load ke ctx (tasks + limits, in-place agar referensi FileService/TaskRunner tetap valid). */
+/** Terapkan config ter-load ke ctx (tasks + limits + policy + verify + profil, in-place agar referensi tetap valid). */
 async function applyProjectConfig(ctx: Ctx): Promise<Record<string, TaskDef>> {
   const cfg = await loadProjectConfig(ctx.root);
   const defaults = await defaultTasks(ctx.root);
@@ -47,6 +76,15 @@ async function applyProjectConfig(ctx: Ctx): Promise<Record<string, TaskDef>> {
   for (const k of Object.keys(ctx.config.tasks)) delete ctx.config.tasks[k];
   Object.assign(ctx.config.tasks, merged);
   Object.assign(ctx.config.limits, cfg.limits); // in-place: FileService memakai objek limits yang sama
+  ctx.config.autoCheckpoint = cfg.autoCheckpoint ?? false;
+  ctx.config.autoVerify = cfg.autoVerify ?? true;
+  ctx.config.securityProfile = cfg.securityProfile ?? "dev";
+  ctx.config.verify = cfg.verify;
+  ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
+  ctx.config.denylist = cfg.denylist;
+  ctx.policy.replaceAll(cfg.policy ?? {});
+  ctx.files.applyConfig({ autoCheckpoint: ctx.config.autoCheckpoint, denylist: cfg.denylist });
+  ctx.oauth.enabled = (cfg.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
   return merged;
 }
 
@@ -57,7 +95,7 @@ async function applyProjectConfig(ctx: Ctx): Promise<Record<string, TaskDef>> {
  * perubahan langsung terlihat di list_tasks/run_task/UI tanpa restart.
  * Pengaman tanpa friksi: bila file sedang tidak valid, task TERAKHIR yang valid tetap
  * dipakai (tidak dikosongkan) dan kegagalan dicatat di activity log.
- * Policy tidak ikut dimuat ulang.
+ * Policy, verify, securityProfile, dan autoCheckpoint ikut dimuat ulang.
  */
 async function configStampOf(ctx: Ctx): Promise<string> {
   try {
@@ -96,7 +134,14 @@ export async function refreshProjectTasks(ctx: Ctx): Promise<void> {
       return;
     }
   }
-  const merged = await applyProjectConfig(ctx);
+  let merged: Record<string, TaskDef>;
+  try {
+    merged = await applyProjectConfig(ctx);
+  } catch (e) {
+    // Race: file menjadi rusak di antara validasi dan load — pertahankan config terakhir yang valid.
+    ctx.activity.record({ source: "system", tool: "config.reload_failed", argsSummary: `gagal menerapkan config baru (${(e as Error).message}) — config terakhir yang valid tetap dipakai`, ok: false, durationMs: 0 });
+    return;
+  }
   ctx.activity.record({ source: "system", tool: "config.reloaded", argsSummary: `tasks=${Object.keys(merged).join(",")}`, ok: true, durationMs: 0 });
 }
 
@@ -162,6 +207,14 @@ export async function unregisterTask(ctx: Ctx, name: string): Promise<{ name: st
   return { name, removed: had, tasks: Object.keys(ctx.config.tasks) };
 }
 
+/** Simpan perubahan policy dari UI ke devbridge.config.json agar tidak hilang saat restart. */
+export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "ask" | "deny"): Promise<Record<string, string>> {
+  const raw = await readRawConfig(ctx);
+  raw.policy = { ...(raw.policy ?? {}), [tool]: value };
+  await writeRawConfig(ctx, raw);
+  return ctx.policy.all();
+}
+
 export function createContext(opts: { root: string; config: ProjectConfig; token: string; port: number }): Ctx {
   const bus = new EventBus();
   const checkpoints = new CheckpointStore(opts.root);
@@ -174,7 +227,8 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
     bus,
     autoCheckpoint: opts.config.autoCheckpoint ?? false,
   });
-  const tasks = new TaskRunner(opts.root, opts.config.tasks, bus, opts.config.limits.maxOutputBytes);
+  const vault = new VaultStore();
+  const tasks = new TaskRunner(opts.root, opts.config.tasks, bus, opts.config.limits.maxOutputBytes, (spec) => vault.resolveEnv(spec));
   const tunnel = new TunnelManager(bus);
   const oauth = new OAuthService({
     enabled: (opts.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1",
@@ -182,5 +236,71 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
   });
   const agentStatus = new AgentStatusService(bus);
   const changes = new ChangeService(opts.root, opts.config.denylist ?? []);
-  return { root: opts.root, config: opts.config, token: opts.token, port: opts.port, bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, changes };
+  const taskSessions = new Map<string, TaskSession>();
+
+  // Auto-verify server-side: setelah batch edit agent/UI, verify quick dijadwalkan
+  // otomatis (debounce) — "tidak broken" tidak lagi bergantung ingatan model.
+  let avTimer: ReturnType<typeof setTimeout> | null = null;
+  let avRunning: Promise<void> | null = null;
+  let avPendingAgain = false;
+  function scheduleAutoVerify() {
+    if (opts.config.autoVerify === false) return;
+    if (avRunning) { avPendingAgain = true; autoVerify.status = "pending"; return; }
+    if (avTimer) clearTimeout(avTimer);
+    autoVerify.status = "pending";
+    avTimer = setTimeout(() => { avTimer = null; void runAutoVerify(); }, 2500);
+    avTimer.unref?.();
+  }
+  async function runAutoVerify(): Promise<void> {
+    if (avRunning) return avRunning;
+    avRunning = (async () => {
+      autoVerify.status = "running";
+      const t0 = Date.now();
+      try {
+        const r = await runVerifyLevel({ tasks, config: opts.config }, "quick", 80_000, { mode: "auto" });
+        autoVerify.status = r.configured ? (r.ok ? "ok" : "failed") : "idle";
+        autoVerify.ok = r.configured ? r.ok : null;
+        autoVerify.configured = r.configured;
+        autoVerify.updatedAt = new Date().toISOString();
+        autoVerify.note = r.note;
+        if (r.configured) {
+          activity.record({ source: "system", tool: "verify.auto", argsSummary: `quick ok=${r.ok} steps=${r.steps.map((s) => `${s.label}:${s.status}`).join(",")}`.slice(0, 200), ok: r.ok, durationMs: Date.now() - t0 });
+        }
+      } catch (e) {
+        autoVerify.status = "failed";
+        autoVerify.ok = false;
+        autoVerify.updatedAt = new Date().toISOString();
+        autoVerify.note = String((e as Error)?.message ?? e);
+      } finally {
+        avRunning = null;
+        if (avPendingAgain) { avPendingAgain = false; scheduleAutoVerify(); }
+      }
+    })();
+    return avRunning;
+  }
+  const autoVerify: AutoVerifyState = {
+    status: "idle", updatedAt: null, ok: null, configured: null, level: "quick",
+    schedule: () => scheduleAutoVerify(),
+    whenIdle: async (timeoutMs = 15_000) => {
+      if (avTimer) { clearTimeout(avTimer); avTimer = null; void runAutoVerify(); }
+      const deadline = Date.now() + timeoutMs;
+      while (avRunning && Date.now() < deadline) {
+        try { await Promise.race([avRunning, new Promise((r) => setTimeout(r, Math.min(1000, Math.max(0, deadline - Date.now()))))]); } catch { /* abaikan */ }
+      }
+    },
+  };
+
+  // Lacak file yang tersentuh agent/UI untuk sesi begin_task + jadwalkan auto-verify.
+  bus.subscribe((e) => {
+    if (e.type !== "file.changed" || (e.source !== "agent" && e.source !== "ui")) return;
+    for (const s of taskSessions.values()) {
+      if (!s.touchedFiles.includes(e.path)) s.touchedFiles.push(e.path);
+    }
+    scheduleAutoVerify();
+  });
+  // Retensi checkpoint/trash + token OAuth kedaluwarsa dibersihkan saat startup (best-effort).
+  void checkpoints.prune().catch(() => {});
+  void refreshFreshPath().catch(() => {}); // panaskan cache PATH registry tanpa memblokir startup
+  oauth.prune();
+  return { root: opts.root, config: opts.config, token: opts.token, port: opts.port, bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, changes, taskSessions, vault, autoVerify };
 }

@@ -25,12 +25,22 @@ function mcpAuth(ctx: Ctx) {
 
 function rateLimit(maxPerMin = 300) {
   const hits = new Map<string, number[]>();
+  let lastPrune = 0;
   return (req: Request, res: Response, next: NextFunction) => {
-    const ip = req.ip ?? "unknown";
+    const ip = req.get("cf-connecting-ip") ?? req.ip ?? "unknown";
     const now = Date.now();
     const arr = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
     arr.push(now);
     hits.set(ip, arr);
+    // Pangkas entri IP usang agar map tidak tumbuh tanpa batas.
+    if (now - lastPrune > 60_000) {
+      lastPrune = now;
+      for (const [k, v] of hits) {
+        const live = v.filter((t) => now - t < 60_000);
+        if (live.length) hits.set(k, live);
+        else hits.delete(k);
+      }
+    }
     if (arr.length > maxPerMin) return res.status(429).json({ error: "rate_limited", hint: "Terlalu banyak request; tunggu sebentar." });
     next();
   };
@@ -59,14 +69,27 @@ export function mountMcp(app: Express, ctx: Ctx) {
   // 16mb: menampung write_binary_file satu panggilan (base64 ±33% lebih besar dari binernya)
   // dan chunk upload biner; upload besar tetap lewat jalur chunked yang berurutan.
   const json = express.json({ limit: "16mb" });
-  app.post("/mcp", mcpAuth(ctx), rateLimit(), json, handler);
+  // Rate limit SEBELUM auth agar percobaan token/tebakan juga terbatasi.
+  app.post("/mcp", rateLimit(), mcpAuth(ctx), json, handler);
   // Fallback secret-path: /mcp/<token>
-  app.post("/mcp/:secret", (req, res, next) => {
+  app.post("/mcp/:secret", rateLimit(), (req, res, next) => {
     if (req.params.secret && tokenMatches(req.params.secret, ctx.token)) return next();
     return res.status(401).json({ error: "unauthorized" });
-  }, rateLimit(), json, handler);
-  const notAllowed = (_req: Request, res: Response) => res.status(405).json({ error: "method not allowed", hint: "Gunakan POST dengan JSON-RPC (stateless). GET hanya untuk transport SSE stateful." });
-  app.get("/mcp", notAllowed);
-  app.get("/mcp/:secret", notAllowed);
+  }, json, handler);
+  // GET probe (validator connector/browser): balas 200 info server agar validasi
+  // "server bisa dijangkau" tidak salah vonis mati. Klien SSE sungguhan
+  // (Accept: text/event-stream) tetap dapat 405 sesuai spesifikasi Streamable HTTP
+  // untuk server yang tidak menawarkan stream GET.
+  const getProbe = (req: Request, res: Response) => {
+    const accept = req.get("accept") ?? "";
+    if (accept.includes("text/event-stream")) {
+      return res.status(405).json({ error: "method not allowed", hint: "Transport stateless: gunakan POST JSON-RPC; stream GET/SSE tidak ditawarkan server ini." });
+    }
+    return res.json({ name: "devbridge", version: "0.1.0", transport: "stateless", endpoint: "POST /mcp (JSON-RPC)", auth: "Bearer token statis, OAuth (discovery RFC 9728), atau secret-path /mcp/<token>" });
+  };
+  app.get("/mcp", getProbe);
+  app.get("/mcp/:secret", getProbe);
+  const notAllowed = (_req: Request, res: Response) => res.status(405).json({ error: "method not allowed", hint: "Gunakan POST dengan JSON-RPC (stateless)." });
   app.delete("/mcp", notAllowed);
+  app.delete("/mcp/:secret", notAllowed);
 }

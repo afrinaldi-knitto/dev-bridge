@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { TaskDef } from "../config/schema.js";
+import { freshEnv, resolveCommand } from "./commandEnv.js";
 
 export function detectPackageManager(root: string): Promise<string> {
   return (async () => {
@@ -49,16 +50,22 @@ export async function defaultTasks(root: string): Promise<Record<string, TaskDef
   return tasks;
 }
 
-/** Di Windows, `npm`/`npx` adalah `.cmd` sehingga perlu sufiks eksplisit saat spawn tanpa shell. */
+/**
+ * Di Windows, `npm`/`npx` adalah `.cmd` sehingga perlu sufiks eksplisit saat spawn tanpa shell.
+ * Resolve sungguhan lewat PATH+PATHEXT; fallback sufiks .cmd khusus shim yang umum.
+ */
 export function resolveCmd(cmd: string): string {
-  if (process.platform === "win32" && /^(npm|npx|pnpm|yarn|tsc)$/.test(cmd)) return `${cmd}.cmd`;
+  if (process.platform !== "win32") return cmd;
+  const resolved = resolveCommand(cmd);
+  if (resolved) return resolved;
+  if (/^(npm|npx|pnpm|yarn|tsc)$/.test(cmd)) return `${cmd}.cmd`;
   return cmd;
 }
 
 export async function gitInfo(root: string): Promise<{ branch: string | null; dirty: boolean; isRepo: boolean }> {
   const run = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
-      execFile("git", args, { cwd: root }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
+      execFile("git", args, { cwd: root, env: freshEnv(), windowsHide: true }, (err, stdout) => (err ? reject(err) : resolve(stdout)));
     }).catch(() => null);
   const branch = await run(["rev-parse", "--abbrev-ref", "HEAD"]);
   if (!branch) return { branch: null, dirty: false, isRepo: false };
@@ -72,7 +79,7 @@ export async function gitDiff(root: string, p?: string, against?: string): Promi
   args.push("--");
   if (p) args.push(p);
   return new Promise((resolve) => {
-    execFile("git", args, { cwd: root, maxBuffer: 2_000_000 }, (err, stdout, stderr) => {
+    execFile("git", args, { cwd: root, maxBuffer: 2_000_000, env: freshEnv(), windowsHide: true }, (err, stdout, stderr) => {
       if (err) resolve(`(git diff gagal: ${String(stderr || err.message).slice(0, 500)})`);
       else resolve(stdout);
     });
@@ -86,13 +93,13 @@ export async function gitDiffStat(root: string, p?: string, against?: string): P
   args.push("--");
   if (p) args.push(p);
   return new Promise((resolve) => {
-    execFile("git", args, { cwd: root, maxBuffer: 200_000 }, (err, stdout) => resolve(err ? "" : stdout));
+    execFile("git", args, { cwd: root, maxBuffer: 200_000, env: freshEnv(), windowsHide: true }, (err, stdout) => resolve(err ? "" : stdout));
   });
 }
 
 export async function gitStatus(root: string): Promise<string> {
   return new Promise((resolve) => {
-    execFile("git", ["status", "--porcelain=v1", "--branch"], { cwd: root, maxBuffer: 1_000_000 }, (err, stdout) => {
+    execFile("git", ["status", "--porcelain=v1", "--branch"], { cwd: root, maxBuffer: 1_000_000, env: freshEnv(), windowsHide: true }, (err, stdout) => {
       resolve(err ? "(bukan repo git / git tidak tersedia)" : stdout);
     });
   });

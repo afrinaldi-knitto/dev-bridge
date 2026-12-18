@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { freshEnv, resolveCommand } from "../core/commandEnv.js";
 
 export function cloudflaredVersion(): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("cloudflared", ["--version"], { timeout: 10_000 }, (err, stdout) => resolve(err ? null : stdout.trim()));
+    const exe = resolveCommand("cloudflared") ?? "cloudflared";
+    execFile(exe, ["--version"], { timeout: 10_000, env: freshEnv(), windowsHide: true }, (err, stdout) => resolve(err ? null : stdout.trim()));
   });
 }
 

@@ -1,6 +1,8 @@
-import express, { type Express, type Request, type Response } from "express";
+import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import type { Ctx } from "../context.js";
 import { OAuthError } from "../auth/oauth.js";
+import { tokenMatches } from "../auth/bearer.js";
+import { isLocalHostHeader, parseCookies } from "./localOnly.js";
 
 /**
  * Mount discovery + OAuth di luar localOnly (harus bisa dijangkau klien cloud
@@ -34,8 +36,48 @@ function clientAuth(req: Request): { clientId: string; clientSecret: string } {
   return { clientId: String(b.client_id ?? ""), clientSecret: String(b.client_secret ?? "") };
 }
 
-export function mountOAuth(app: Express, ctx: Ctx) {
+export function mountOAuth(app: Express, ctx: Ctx, launchKey?: string) {
   const oauth = ctx.oauth;
+
+  // Rate limit endpoint OAuth publik (terekspos lewat tunnel): register paling ketat
+  // (mencegah banjir DCR yang mengusir client sah lewat prune), token/authorize moderat.
+  const oauthRateLimit = (maxPerMin: number) => {
+    const hits = new Map<string, number[]>();
+    let lastPrune = 0;
+    return (req: Request, res: Response, next: NextFunction) => {
+      const ip = req.get("cf-connecting-ip") ?? req.ip ?? "unknown";
+      const now = Date.now();
+      const arr = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
+      arr.push(now);
+      hits.set(ip, arr);
+      if (now - lastPrune > 60_000) {
+        lastPrune = now;
+        for (const [k, v] of hits) {
+          const live = v.filter((t) => now - t < 60_000);
+          if (live.length) hits.set(k, live);
+          else hits.delete(k);
+        }
+      }
+      if (arr.length > maxPerMin) return res.status(429).json({ error: "rate_limited", error_description: "Terlalu banyak request OAuth; tunggu sebentar." });
+      next();
+    };
+  };
+
+  /**
+   * Auto-approve dari localhost HANYA bila request membawa bukti sesi lokal pemilik mesin:
+   * cookie `devbridge_session` (SameSite=Strict — tidak ikut pada navigasi lintas situs,
+   * sehingga halaman web berbahaya tidak bisa memicu approve), header x-devbridge-key,
+   * atau query ?k=<launchKey>. Host lokal saja TIDAK cukup (anti CSRF/pencurian code).
+   */
+  const hasLocalSession = (req: Request): boolean => {
+    if (!launchKey) return false;
+    const cookie = parseCookies(req.get("cookie") ?? "").devbridge_session;
+    if (cookie && tokenMatches(cookie, launchKey)) return true;
+    const headerKey = req.get("x-devbridge-key") ?? "";
+    if (headerKey && tokenMatches(headerKey, launchKey)) return true;
+    const qk = typeof req.query.k === "string" ? req.query.k : "";
+    return !!qk && tokenMatches(qk, launchKey);
+  };
 
   const prm = (req: Request, res: Response) => {
     const origin = originOf(req);
@@ -65,7 +107,7 @@ export function mountOAuth(app: Express, ctx: Ctx) {
   app.get("/.well-known/openid-configuration", asMeta);
 
   // Dynamic Client Registration (RFC 7591)
-  app.post("/oauth/register", express.json({ limit: "64kb" }), (req, res) => {
+  app.post("/oauth/register", oauthRateLimit(10), express.json({ limit: "64kb" }), (req, res) => {
     try {
       const meta = { redirect_uris: (req.body as any)?.redirect_uris, scope: (req.body as any)?.scope };
       const reg = oauth.registerClient(meta);
@@ -82,9 +124,9 @@ export function mountOAuth(app: Express, ctx: Ctx) {
     }
   });
 
-  // Authorization endpoint: dari tunnel -> halaman pending (polling);
-  // dari localhost langsung -> redirect dengan code (pemilik mesin yang sama).
-  app.get("/oauth/authorize", (req, res) => {
+  // Authorization endpoint: dari tunnel ATAU localhost tanpa sesi UI -> halaman pending (polling);
+  // hanya localhost DENGAN sesi launch-key -> redirect langsung dengan code.
+  app.get("/oauth/authorize", oauthRateLimit(30), (req, res) => {
     try {
       const q = req.query as Record<string, string | string[]>;
       const get = (k: string) => (Array.isArray(q[k]) ? String(q[k]![0]) : (q[k] as string | undefined)) ?? undefined;
@@ -98,8 +140,8 @@ export function mountOAuth(app: Express, ctx: Ctx) {
         scope: get("scope"),
       };
       const viaTunnel = !!req.get("cf-ray") || !!req.get("cf-connecting-ip");
-      const isLocalHost = /^(127\.0\.0\.1|localhost|\[::1\])/i.test(req.get("host") ?? "");
-      if (!viaTunnel && isLocalHost) {
+      const isLocalHost = isLocalHostHeader(req.get("host"));
+      if (!viaTunnel && isLocalHost && hasLocalSession(req)) {
         // Validasi dulu (melempar OAuthError bila tidak sah), lalu approve langsung.
         oauth.validateAuthorizeParams(params);
         const url = oauth.approveImmediately({
@@ -138,7 +180,7 @@ if(j.status==="expired"){clearInterval(t);document.getElementById("s").textConte
   });
 
   // Token endpoint
-  app.post("/oauth/token", express.urlencoded({ extended: false, limit: "64kb" }), express.json({ limit: "64kb" }), (req, res) => {
+  app.post("/oauth/token", oauthRateLimit(30), express.urlencoded({ extended: false, limit: "64kb" }), express.json({ limit: "64kb" }), (req, res) => {
     try {
       const b: any = req.body ?? {};
       const { clientId, clientSecret } = clientAuth(req);
@@ -163,7 +205,7 @@ if(j.status==="expired"){clearInterval(t);document.getElementById("s").textConte
     }
   });
 
-  app.post("/oauth/revoke", express.urlencoded({ extended: false, limit: "64kb" }), express.json({ limit: "64kb" }), (req, res) => {
+  app.post("/oauth/revoke", oauthRateLimit(30), express.urlencoded({ extended: false, limit: "64kb" }), express.json({ limit: "64kb" }), (req, res) => {
     const token = String((req.body as any)?.token ?? "");
     if (token) oauth.revoke(token);
     res.status(200).end();

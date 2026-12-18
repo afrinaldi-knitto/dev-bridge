@@ -1,10 +1,17 @@
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import ignorePkg from "ignore";
+import { ToolError } from "./pathGuard.js";
+
+// `ignore` memakai export gaya CJS; normalisasi agar aman di ESM/NodeNext.
+const ignore: any = (ignorePkg as any)?.default ?? (ignorePkg as any);
 
 /**
- * Checkpoint MVP = backup per-file ke .devbridge/backups/<id>/.
- * (Rencana 5.3 menyebut git stash-create sebagai tahap lanjut; backup per-file
- *  cukup untuk rollback setiap mutasi agent dan tidak bergantung pada repo git.)
+ * Checkpoint = backup per-file ke .devbridge/backups/<id>/ (+ files/ + manifest.json).
+ * Cukup untuk rollback setiap mutasi agent dan tidak bergantung pada repo git.
+ *
+ * Keamanan: id checkpoint dan setiap path di manifest DIVALIDASI sebelum dipakai —
+ * manifest buatan (checkpoint_id hasil rekayasa agent) tidak boleh menunjuk keluar root.
  */
 export interface CheckpointManifest {
   id: string;
@@ -12,6 +19,56 @@ export interface CheckpointManifest {
   backups: string[]; // relPath yang dicadangkan (isi semula ada)
   created: string[]; // relPath yang dibuat agent (restore = hapus)
   deleted: { rel: string; trash: string }[]; // restore = kembalikan dari trash
+  /** true bila manifest adalah snapshot SELURUH project (restore juga menyapu file baru). */
+  fullSnapshot?: boolean;
+  /** File yang sengaja tidak disalin saat snapshot karena melebihi batas ukuran. */
+  skippedLarge?: string[];
+}
+
+/** Direktori yang tidak pernah ikut snapshot/sweep (artefak besar & status server sendiri). */
+const HARD_SKIP_DIRS = new Set([
+  ".git", "node_modules", ".devbridge", "dist",
+  ".venv", "venv", "__pycache__", ".next", ".cache", ".tox", "coverage",
+  ".mypy_cache", ".pytest_cache", ".turbo",
+]);
+
+const MAX_FILE_BYTES = 128 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MAX_WALK_FILES = 200_000;
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function assertValidCheckpointId(id: string): void {
+  if (!ID_RE.test(id ?? "") || id.includes("..")) {
+    throw new ToolError("INVALID_CHECKPOINT", `checkpoint_id tidak valid: ${JSON.stringify(id)}`);
+  }
+}
+
+function assertSafeRel(rel: unknown, what = "path"): string {
+  if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) {
+    throw new ToolError("INVALID_CHECKPOINT", `${what} tidak valid di manifest checkpoint: ${JSON.stringify(rel)}`);
+  }
+  const segs = rel.split("/");
+  if (segs.some((s) => s === ".." || s === "" || s === ".")) {
+    throw new ToolError("INVALID_CHECKPOINT", `${what} di manifest checkpoint mengandung traversal: ${JSON.stringify(rel)}`);
+  }
+  if (segs[0] === ".devbridge" || segs[0] === "node_modules") {
+    throw new ToolError("INVALID_CHECKPOINT", `${what} di manifest checkpoint dilarang: ${JSON.stringify(rel)}`);
+  }
+  return rel;
+}
+
+function assertSafeTrashRel(rel: unknown): string {
+  // Trash path memang berawalan .devbridge/trash/ — validasi segmen sendiri,
+  // bukan lewat assertSafeRel yang menolak prefix .devbridge.
+  if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.startsWith("/") || /^[a-zA-Z]:/.test(rel)) {
+    throw new ToolError("INVALID_CHECKPOINT", `trash path tidak valid di manifest checkpoint: ${JSON.stringify(rel)}`);
+  }
+  const segs = rel.split("/");
+  if (segs[0] !== ".devbridge" || segs[1] !== "trash" || segs.length < 3 || segs.some((s) => s === ".." || s === "" || s === ".")) {
+    throw new ToolError("INVALID_CHECKPOINT", `trash path di manifest harus di bawah .devbridge/trash/: ${JSON.stringify(rel)}`);
+  }
+  return rel;
 }
 
 export class CheckpointStore {
@@ -35,16 +92,79 @@ export class CheckpointStore {
     return new Date().toISOString().replace(/[:.]/g, "-");
   }
 
+  /** Path absolut di dalam root dari relPosix yang sudah tervalidasi; lempar bila keluar. */
+  private absInRoot(relPosix: string): string {
+    const abs = path.resolve(this.root, ...relPosix.split("/"));
+    const rel = path.relative(path.resolve(this.root), abs);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new ToolError("INVALID_CHECKPOINT", `path manifest keluar root: ${relPosix}`);
+    }
+    return abs;
+  }
+
+  private validateManifest(m: CheckpointManifest): CheckpointManifest {
+    assertValidCheckpointId(m.id);
+    if (!Array.isArray(m.backups) || !Array.isArray(m.created) || !Array.isArray(m.deleted)) {
+      throw new ToolError("INVALID_CHECKPOINT", "manifest checkpoint rusak (backups/created/deleted bukan array)");
+    }
+    m.backups = m.backups.map((r) => assertSafeRel(r, "backups"));
+    m.created = m.created.map((r) => assertSafeRel(r, "created"));
+    m.deleted = m.deleted.map((d) => ({ rel: assertSafeRel(d?.rel, "deleted"), trash: assertSafeTrashRel(d?.trash) }));
+    if (m.skippedLarge) m.skippedLarge = m.skippedLarge.map((r) => assertSafeRel(r, "skippedLarge"));
+    return m;
+  }
+
   async readManifest(id: string): Promise<CheckpointManifest> {
-    return JSON.parse(await readFile(this.manifestPath(id), "utf8")) as CheckpointManifest;
+    assertValidCheckpointId(id);
+    const raw = JSON.parse(await readFile(this.manifestPath(id), "utf8")) as CheckpointManifest;
+    return this.validateManifest(raw);
   }
   private async writeManifest(m: CheckpointManifest) {
+    this.validateManifest(m);
     await mkdir(this.cpDir(m.id), { recursive: true });
     await writeFile(this.manifestPath(m.id), JSON.stringify(m, null, 2), "utf8");
   }
 
+  /** Salin satu file ke dalam backup; kembalikan false bila dilewati (terlalu besar). */
+  private async copyIntoBackup(id: string, relPosix: string, absSrc: string): Promise<boolean> {
+    try {
+      const st = await stat(absSrc);
+      if (!st.isFile() || st.size > MAX_FILE_BYTES) return false;
+    } catch {
+      return false;
+    }
+    const dest = path.join(this.filesDir(id), ...relPosix.split("/"));
+    await mkdir(path.dirname(dest), { recursive: true });
+    await copyFile(absSrc, dest);
+    return true;
+  }
+
+  /** Snapshot isi direktori ke backup sebagai file-file individual di `backups`. */
+  private async backupDirectory(id: string, relPosix: string, absDir: string, into: string[]): Promise<void> {
+    let count = 0;
+    const walk = async (dir: string, relBase: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (count > MAX_WALK_FILES) return;
+        if (e.isSymbolicLink()) continue;
+        const rel = relBase ? `${relBase}/${e.name}` : e.name;
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (HARD_SKIP_DIRS.has(e.name)) continue;
+          await walk(abs, rel);
+        } else if (e.isFile()) {
+          count++;
+          if (!into.includes(rel) && (await this.copyIntoBackup(id, rel, abs))) into.push(rel);
+        }
+      }
+    };
+    await walk(absDir, relPosix);
+  }
+
   /** Checkpoint sesi: dipakai ulang bila mutasi terakhir < 30 detik lalu. */
   async ensureSessionCheckpoint(relPosix: string, absPath: string): Promise<string> {
+    if (!relPosix || relPosix === ".") return this.sessionId ?? this.createManual(); // root selalu ada
+    assertSafeRel(relPosix);
     const now = Date.now();
     if (!this.sessionId || now - this.lastMutationAt > 30_000) {
       this.sessionId = this.newId();
@@ -52,18 +172,17 @@ export class CheckpointStore {
     }
     this.lastMutationAt = now;
     const m = await this.readManifest(this.sessionId);
-    let exists = false;
+    let st: Awaited<ReturnType<typeof stat>> | null = null;
     try {
-      await stat(absPath);
-      exists = true;
+      st = await stat(absPath);
     } catch {
-      exists = false;
+      st = null;
     }
-    if (exists) {
-      if (!m.backups.includes(relPosix)) {
-        const dest = path.join(this.filesDir(m.id), ...relPosix.split("/"));
-        await mkdir(path.dirname(dest), { recursive: true });
-        await copyFile(absPath, dest);
+    if (st?.isDirectory()) {
+      await this.backupDirectory(m.id, relPosix, absPath, m.backups);
+      await this.writeManifest(m);
+    } else if (st?.isFile()) {
+      if (!m.backups.includes(relPosix) && (await this.copyIntoBackup(m.id, relPosix, absPath))) {
         m.backups.push(relPosix);
         await this.writeManifest(m);
       }
@@ -74,7 +193,25 @@ export class CheckpointStore {
     return m.id;
   }
 
+  /** Catat file yang baru dibuat sebagai hasil operasi (mis. tujuan move_path). */
+  async noteCreated(relPosix: string): Promise<void> {
+    if (!relPosix || relPosix === ".") return;
+    assertSafeRel(relPosix);
+    if (!this.sessionId) return;
+    try {
+      const m = await this.readManifest(this.sessionId);
+      if (!m.backups.includes(relPosix) && !m.created.includes(relPosix)) {
+        m.created.push(relPosix);
+        await this.writeManifest(m);
+      }
+    } catch {
+      /* checkpoint mungkin belum dibuat */
+    }
+  }
+
   async noteDeleted(relPosix: string, trashRel: string) {
+    assertSafeRel(relPosix);
+    assertSafeTrashRel(trashRel);
     if (!this.sessionId) return;
     try {
       const m = await this.readManifest(this.sessionId);
@@ -93,34 +230,91 @@ export class CheckpointStore {
     return id;
   }
 
+  private async gitignoreInstance(): Promise<any | null> {
+    try {
+      const raw = await readFile(path.join(this.root, ".gitignore"), "utf8");
+      return ignore().add(raw);
+    } catch {
+      return null;
+    }
+  }
+
   /**
-   * Snapshot SELURUH project sekarang (dipakai git_checkpoint saat autoCheckpoint mati):
-   * semua file disalin server-side ke checkpoint — nol token, karena isinya tidak
-   * pernah dikirim ke agent. Restore kemudian mengembalikan keadaan persis ini.
+   * Snapshot SELURUH project sekarang (dipakai git_checkpoint & tombol UI):
+   * menghormati .gitignore + daftar skip artefak, dengan batas ukuran per-file
+   * dan total. Nol token karena isinya tidak pernah dikirim ke agent.
    */
-  async snapshotAll(): Promise<{ id: string; files: number }> {
+  async snapshotAll(): Promise<{ id: string; files: number; skippedLarge: string[]; bytes: number }> {
     const id = await this.createManual();
     const m = await this.readManifest(id);
-    const SKIP = new Set([".git", "node_modules", ".devbridge", "dist"]);
+    m.fullSnapshot = true;
+    const skippedLarge: string[] = [];
+    let totalBytes = 0;
+    let fileCount = 0;
+    const ig = await this.gitignoreInstance();
     const walk = async (dir: string, relBase: string): Promise<void> => {
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const e of entries) {
-        if (SKIP.has(e.name)) continue;
+        if (e.isSymbolicLink()) continue;
         const rel = relBase ? `${relBase}/${e.name}` : e.name;
         const abs = path.join(dir, e.name);
         if (e.isDirectory()) {
+          if (HARD_SKIP_DIRS.has(e.name)) continue;
+          if (ig && ig.ignores(`${rel}/`)) continue;
           await walk(abs, rel);
         } else if (e.isFile()) {
+          if (ig && ig.ignores(rel)) continue;
+          if (++fileCount > MAX_WALK_FILES) return;
+          let size = 0;
+          try { size = (await stat(abs)).size; } catch { continue; }
+          if (size > MAX_FILE_BYTES || totalBytes + size > MAX_TOTAL_BYTES) {
+            skippedLarge.push(rel);
+            continue;
+          }
           const dest = path.join(this.filesDir(id), ...rel.split("/"));
           await mkdir(path.dirname(dest), { recursive: true });
           await copyFile(abs, dest);
           m.backups.push(rel);
+          totalBytes += size;
         }
       }
     };
     await walk(this.root, "");
+    m.skippedLarge = skippedLarge;
     await this.writeManifest(m);
-    return { id, files: m.backups.length };
+    await this.prune().catch(() => {});
+    return { id, files: m.backups.length, skippedLarge, bytes: totalBytes };
+  }
+
+  /** Retensi: simpan `keep` checkpoint terbaru, buang trash lebih tua dari `maxTrashAgeMs`. */
+  async prune(opts: { keep?: number; maxTrashAgeMs?: number } = {}): Promise<{ removedCheckpoints: number; removedTrash: number }> {
+    const keep = opts.keep ?? 20;
+    const maxTrashAgeMs = opts.maxTrashAgeMs ?? 30 * 24 * 3600 * 1000;
+    let removedCheckpoints = 0;
+    try {
+      const names = (await readdir(this.dir())).sort().reverse();
+      for (const name of names.slice(keep)) {
+        if (!ID_RE.test(name)) continue;
+        await rm(path.join(this.dir(), name), { recursive: true, force: true }).catch(() => {});
+        removedCheckpoints++;
+      }
+    } catch {
+      /* belum ada backup */
+    }
+    let removedTrash = 0;
+    const cutoff = new Date(Date.now() - maxTrashAgeMs).toISOString().replace(/[:.]/g, "-");
+    try {
+      const trashRoot = path.join(this.root, ".devbridge", "trash");
+      for (const name of await readdir(trashRoot)) {
+        if (name < cutoff) {
+          await rm(path.join(trashRoot, name), { recursive: true, force: true }).catch(() => {});
+          removedTrash++;
+        }
+      }
+    } catch {
+      /* belum ada trash */
+    }
+    return { removedCheckpoints, removedTrash };
   }
 
   async list(): Promise<CheckpointManifest[]> {
@@ -128,10 +322,11 @@ export class CheckpointStore {
       const names = (await readdir(this.dir())).sort().reverse();
       const out: CheckpointManifest[] = [];
       for (const n of names) {
+        if (!ID_RE.test(n)) continue;
         try {
           out.push(await this.readManifest(n));
         } catch {
-          /* lewati */
+          /* manifest tidak valid/rusak — lewati, jangan tampilkan */
         }
       }
       return out;
@@ -140,20 +335,54 @@ export class CheckpointStore {
     }
   }
 
-  async restore(id: string): Promise<{ restored: string[]; removed: string[] }> {
-    const m = await this.readManifest(id);
-    const restored: string[] = [];
-    for (const rel of m.backups) {
-      const src = path.join(this.filesDir(id), ...rel.split("/"));
-      const dest = path.join(this.root, ...rel.split("/"));
-      await mkdir(path.dirname(dest), { recursive: true });
-      await copyFile(src, dest);
-      restored.push(rel);
+  /** File-file project saat ini yang ikut aturan snapshot yang sama (untuk sweep restore penuh). */
+  private async currentProjectFiles(): Promise<string[]> {
+    const ig = await this.gitignoreInstance();
+    const out: string[] = [];
+    const walk = async (dir: string, relBase: string): Promise<void> => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const e of entries) {
+        if (out.length > MAX_WALK_FILES || e.isSymbolicLink()) continue;
+        const rel = relBase ? `${relBase}/${e.name}` : e.name;
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) {
+          if (HARD_SKIP_DIRS.has(e.name)) continue;
+          if (ig && ig.ignores(`${rel}/`)) continue;
+          await walk(abs, rel);
+        } else if (e.isFile()) {
+          if (ig && ig.ignores(rel)) continue;
+          out.push(rel);
+        }
+      }
+    };
+    await walk(this.root, "");
+    return out;
+  }
+
+  private async copyTree(src: string, dest: string): Promise<void> {
+    const st = await stat(src).catch(() => null);
+    if (!st) return;
+    if (st.isDirectory()) {
+      await mkdir(dest, { recursive: true });
+      for (const e of await readdir(src, { withFileTypes: true }).catch(() => [])) {
+        await this.copyTree(path.join(src, e.name), path.join(dest, e.name));
+      }
+      return;
     }
+    await mkdir(path.dirname(dest), { recursive: true });
+    await copyFile(src, dest);
+  }
+
+  async restore(id: string): Promise<{ restored: string[]; removed: string[]; swept?: number }> {
+    const m = await this.readManifest(id); // tervalidasi: id + semua rel aman
+    const restored: string[] = [];
+
+    // 1) Kembalikan file yang dihapus (dari trash) lebih dulu.
     for (const d of m.deleted) {
       const src = path.join(this.root, ...d.trash.split("/"));
-      const dest = path.join(this.root, ...d.rel.split("/"));
+      const dest = this.absInRoot(d.rel);
       try {
+        await rm(dest, { recursive: true, force: true });
         await mkdir(path.dirname(dest), { recursive: true });
         await rename(src, dest);
         restored.push(d.rel);
@@ -161,9 +390,22 @@ export class CheckpointStore {
         /* sudah tidak ada di trash */
       }
     }
+
+    // 2) Kembalikan isi lama semua file yang di-backup.
+    for (const rel of m.backups) {
+      const src = path.join(this.filesDir(m.id), ...rel.split("/"));
+      const dest = this.absInRoot(rel);
+      const srcStat = await stat(src).catch(() => null);
+      if (!srcStat) continue;
+      await mkdir(path.dirname(dest), { recursive: true });
+      await this.copyTree(src, dest);
+      restored.push(rel);
+    }
+
+    // 3) Hapus file yang dibuat setelah checkpoint sesi.
     const removed: string[] = [];
     for (const rel of m.created) {
-      const dest = path.join(this.root, ...rel.split("/"));
+      const dest = this.absInRoot(rel);
       try {
         await rm(dest, { recursive: true, force: true });
         removed.push(rel);
@@ -171,6 +413,25 @@ export class CheckpointStore {
         /* abaikan */
       }
     }
-    return { restored, removed };
+
+    // 4) Snapshot penuh: sapu file yang muncul SETELAH snapshot agar project
+    //    benar-benar kembali persis seperti saat snapshot diambil.
+    let swept: number | undefined;
+    if (m.fullSnapshot) {
+      swept = 0;
+      const keep = new Set([...m.backups, ...(m.skippedLarge ?? []), ...m.deleted.map((d) => d.rel)]);
+      for (const rel of await this.currentProjectFiles()) {
+        if (keep.has(rel)) continue;
+        try {
+          await rm(this.absInRoot(rel), { force: true });
+          removed.push(rel);
+          swept++;
+        } catch {
+          /* abaikan */
+        }
+      }
+    }
+
+    return swept === undefined ? { restored, removed } : { restored, removed, swept };
   }
 }

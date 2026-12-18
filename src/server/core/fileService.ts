@@ -12,6 +12,7 @@ import type { CheckpointStore } from "./checkpoint.js";
 import { GuardError, ToolError, isDenied, isWriteDenied, matchGlob, relPosix, resolveSafeDetailed } from "./pathGuard.js";
 import { detectBom, detectEol, normalizeEol, restoreEol, sha256 } from "./versioning.js";
 import type { EventBus } from "../util/eventBus.js";
+import { freshEnv, resolveCommand } from "./commandEnv.js";
 
 export interface Limits {
   maxReadBytes: number;
@@ -27,6 +28,8 @@ export interface ReadResult {
   version: string;
   totalLines: number;
   truncated: boolean;
+  /** true bila isi dikosongkan karena file tidak berubah sejak bacaan sebelumnya (read-less). */
+  unchanged?: boolean;
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".devbridge", "dist"]);
@@ -97,6 +100,11 @@ export class FileService {
     if (!this.opts.autoCheckpoint) return null;
     return this.opts.checkpoints.ensureSessionCheckpoint(rel, abs);
   }
+  /** Terapkan config hasil live-reload (autoCheckpoint/denylist) tanpa mengganti instance. */
+  applyConfig(patch: { autoCheckpoint?: boolean; denylist?: string[] }) {
+    if (patch.autoCheckpoint !== undefined) this.opts.autoCheckpoint = patch.autoCheckpoint;
+    if (patch.denylist) this.opts.denylist = patch.denylist;
+  }
   get limits() {
     return this.opts.limits;
   }
@@ -123,7 +131,10 @@ export class FileService {
     this.opts.bus.emitEvent({ type: "file.changed", path: rel, version, source });
   }
 
-  async read(userPath: string, startLine?: number, endLine?: number, source: "agent" | "ui" = "agent", maxChars?: number): Promise<ReadResult> {
+  // Cache bacaan terakhir per path untuk stub read-less (file tak berubah -> konten tidak dikirim ulang).
+  private readCache = new Map<string, { version: string; at: number }>();
+
+  async read(userPath: string, startLine?: number, endLine?: number, source: "agent" | "ui" = "agent", maxChars?: number, ifVersion?: string): Promise<ReadResult> {
     void source;
     const abs = await this.safe(userPath);
     let raw: string;
@@ -136,6 +147,21 @@ export class FileService {
     const version = sha256(raw);
     const lines = raw.split("\n");
     const totalLines = lines.length;
+    const relPath = this.rel(abs);
+    const prevRead = this.readCache.get(relPath);
+    this.readCache.set(relPath, { version, at: Date.now() });
+    // Read-less: bacaan penuh berulang atas file yang tidak berubah tidak dikirim ulang.
+    // Jalur eksplisit: agent mengirim if_version dari bacaan sebelumnya.
+    // Jalur otomatis: bacaan penuh yang sama <2 menit lalu untuk file >2000 char.
+    if (source === "agent" && startLine === undefined && endLine === undefined && maxChars === undefined) {
+      const bytes = Buffer.byteLength(raw, "utf8");
+      if (ifVersion && ifVersion === version) {
+        return { path: relPath, content: "", version, totalLines, truncated: false, unchanged: true };
+      }
+      if (prevRead && prevRead.version === version && Date.now() - prevRead.at < 120_000 && raw.length > 2000 && bytes <= this.limits.maxReadBytes) {
+        return { path: relPath, content: "", version, totalLines, truncated: false, unchanged: true };
+      }
+    }
     let content = raw;
     let truncated = false;
     if (startLine !== undefined || endLine !== undefined) {
@@ -159,6 +185,7 @@ export class FileService {
     expectedVersion?: string,
     createOnly = false,
     source: "agent" | "ui" = "agent",
+    opts: { allowShrink?: boolean } = {},
   ): Promise<{ path: string; version: string; checkpointId: string | null; created: boolean }> {
     if (Buffer.byteLength(content, "utf8") > this.limits.maxWriteBytes)
       throw new ToolError("TOO_LARGE", `konten melebihi batas ${this.limits.maxWriteBytes} byte`);
@@ -176,6 +203,21 @@ export class FileService {
       throw new ToolError("VERSION_CONFLICT", `versi file berubah sejak dibaca: ${rel}`, { currentVersion: sha256(existing), hint: "read_file ulang, lalu kirim expected_version terbaru." });
     if (expectedVersion && existing === null)
       throw new ToolError("NOT_FOUND", `file tidak ada untuk expected_version: ${rel}`);
+    // Shrink guard: agent yang membaca file secara terpotong (truncated/rentang/max_chars)
+    // lalu menuliskan ulang potongan itu akan memotong file permanen — cek versi lolos
+    // karena version yang dikembalikan read_file selalu hash file utuh. Tolak penyusutan
+    // drastis kecuali dinyatakan eksplisit (allow_shrink) — penyusutan yang disengaja
+    // tetap bisa dilakukan lewat str_replace terarah atau allow_shrink=true.
+    if (expectedVersion && existing !== null && !opts.allowShrink && source === "agent") {
+      const oldBytes = Buffer.byteLength(existing, "utf8");
+      const newBytes = Buffer.byteLength(content, "utf8");
+      if (oldBytes > 4096 && newBytes < oldBytes * 0.5 && oldBytes - newBytes > 1024) {
+        throw new ToolError("SHRINK_BLOCKED", `penulisan akan menyusutkan ${rel} dari ${oldBytes} menjadi ${newBytes} byte — kemungkinan dari hasil read_file yang terpotong`, {
+          oldBytes, newBytes,
+          hint: "Baca file utuh tanpa rentang/max_chars, atau gunakan str_replace. Bila pengecilan ini disengaja, kirim allow_shrink=true.",
+        });
+      }
+    }
     const checkpointId = await this.maybeCheckpoint(rel, abs);
     await mkdir(path.dirname(abs), { recursive: true });
     await atomicWrite(abs, content);
@@ -450,7 +492,10 @@ export class FileService {
       if (e instanceof ToolError) throw e;
       if (e?.code !== "ENOENT") throw e;
     }
-    await this.maybeCheckpoint(relFrom, absFrom);
+    const cpId = await this.maybeCheckpoint(relFrom, absFrom);
+    // Tujuan move adalah "file baru" dari sudut checkpoint: restore harus
+    // mengembalikan isi sumber DAN menghapus tujuan agar tidak dobel.
+    if (cpId) await this.opts.checkpoints.noteCreated(relTo);
     await mkdir(path.dirname(absTo), { recursive: true });
     await rename(absFrom, absTo);
     this.emit(relFrom, undefined, source);
@@ -582,6 +627,9 @@ export class FileService {
       if (results.length >= max) break;
       let raw: string;
       try {
+        // Fallback JS tidak membaca file raksasa utuh ke memori (log/render).
+        const st = await stat(path.join(this.root, ...rel.split("/")));
+        if (st.size > 2_000_000) continue;
         raw = await readFile(path.join(this.root, ...rel.split("/")), "utf8");
       } catch {
         continue;
@@ -603,9 +651,10 @@ export class FileService {
       if (opts.glob) args.push("--glob", opts.glob);
       if (!opts.regex) args.push("--fixed-strings");
       args.push("--", query, baseAbs);
-      const exe = process.platform === "win32" ? "rg.exe" : "rg";
-      const child = spawn(exe, args, { cwd: this.root, shell: false });
+      const exe = process.platform === "win32" ? (resolveCommand("rg.exe") ?? resolveCommand("rg") ?? "rg.exe") : "rg";
+      const child = spawn(exe, args, { cwd: this.root, shell: false, env: freshEnv(), windowsHide: true });
       let out = "";
+      let overflow = false;
       let done = false;
       const timer = setTimeout(() => {
         if (!done) {
@@ -614,7 +663,13 @@ export class FileService {
           resolve(null);
         }
       }, 10_000);
-      child.stdout.on("data", (d) => (out += d));
+      child.stdout.on("data", (d) => {
+        out += d;
+        if (out.length > 4_000_000 && !overflow) {
+          overflow = true;
+          try { child.kill(); } catch { /* abaikan */ }
+        }
+      });
       child.on("error", () => {
         if (!done) { done = true; clearTimeout(timer); resolve(null); }
       });
@@ -622,6 +677,7 @@ export class FileService {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        if (overflow) return resolve(null); // output rg tak terbatas — jatuh ke fallback JS yang dibatasi
         if (code !== 0 && code !== 1) return resolve(null); // 1 = tidak ada match (tetap pakai hasil kosong di bawah)
         const results: unknown[] = [];
         for (const line of out.split("\n")) {

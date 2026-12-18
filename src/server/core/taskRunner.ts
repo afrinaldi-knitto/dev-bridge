@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import treeKill from "tree-kill";
 import type { TaskDef } from "../config/schema.js";
@@ -7,6 +7,8 @@ import { redactSecrets } from "../util/redact.js";
 import type { EventBus } from "../util/eventBus.js";
 import { ToolError } from "./pathGuard.js";
 import { parseDiagnostics, type Diagnostic } from "./parsers/index.js";
+import { buildWindowsCmdLine, freshEnv, resolveCommand } from "./commandEnv.js";
+import { createHash } from "node:crypto";
 
 export interface Job {
   id: string;
@@ -24,10 +26,21 @@ export interface Job {
 
 const ARG_RE = /^[A-Za-z0-9._\-/:=+@ ]{1,200}$/;
 
+function safeEncodeURIComponent(s: string): string {
+  try {
+    return encodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  // Di Windows pakai PATH registry terbaru, bukan PATH basi milik proses server
+  // (tool yang baru di-install setelah server jalan harus langsung terlihat).
+  const src = freshEnv(env);
   const keep = ["PATH", "Path", "PATHEXT", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL", "ComSpec", "NUMBER_OF_PROCESSORS"];
   const out: NodeJS.ProcessEnv = {};
-  for (const k of keep) if (env[k] !== undefined) out[k] = env[k];
+  for (const k of keep) if (src[k] !== undefined) out[k] = src[k];
   out.NODE_ENV = env.NODE_ENV ?? "development";
   out.CI = "1";
   // Buang *_TOKEN/*_KEY/*SECRET*/AWS_* secara eksplisit (sudah tidak ikut karena allowlist di atas,
@@ -38,11 +51,6 @@ export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return out;
 }
 
-function quoteWinArg(a: string): string {
-  return /[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a;
-}
-
-/** Spawn portabel: di Windows `.cmd` harus lewat cmd.exe karena CreateProcess tidak bisa menjalankannya langsung. */
 /** Spawn shell eksplisit untuk run_shell (cmd.exe di Windows, /bin/sh di POSIX). */
 export function portableSpawnShell(command: string, opts: Parameters<typeof spawn>[2]) {
   if (process.platform === "win32") return spawn("cmd.exe", ["/d", "/s", "/c", command], opts);
@@ -50,9 +58,18 @@ export function portableSpawnShell(command: string, opts: Parameters<typeof spaw
 }
 
 export function portableSpawn(cmd: string, args: string[], opts: Parameters<typeof spawn>[2]) {
-  if (process.platform === "win32" && /\.cmd$/i.test(cmd)) {
-    const line = [cmd, ...args].map(quoteWinArg).join(" ");
-    return spawn("cmd.exe", ["/d", "/s", "/c", line], opts);
+  if (process.platform === "win32") {
+    // Resolve lewat PATH+PATHEXT (spawn tanpa shell tidak mengenal npm/npx.cmd),
+    // lalu .cmd/.bat dijalankan lewat cmd.exe dengan quoting penuh.
+    const pathValue = (opts.env?.PATH as string | undefined) || (opts.env?.Path as string | undefined) || "";
+    const resolved = resolveCommand(cmd, pathValue) ?? cmd;
+    if (/\.(cmd|bat)$/i.test(resolved)) {
+      // cmd.exe /s: bungkus seluruh baris dalam SATU pasang kutip dan kirim verbatim
+      // (tanpa itu Node men-escape kutip menjadi \" yang tidak dipahami cmd.exe).
+      const line = buildWindowsCmdLine(resolved, args);
+      return spawn("cmd.exe", ["/d", "/s", "/c", `"${line}"`], { ...opts, windowsVerbatimArguments: true });
+    }
+    return spawn(resolved, args, opts);
   }
   return spawn(cmd, args, opts);
 }
@@ -66,7 +83,20 @@ export class TaskRunner {
     private tasks: Record<string, TaskDef>,
     private bus: EventBus,
     private maxOutputBytes = 1_048_576,
+    private vaultResolve?: (spec: Record<string, string> | undefined) => Record<string, string>,
   ) {}
+
+  /** Resolve env tambahan (referensi vault: diselesaikan server; model tidak melihat nilainya). */
+  private resolveEnvExtra(spec?: Record<string, string>): Record<string, string> {
+    if (!spec || !Object.keys(spec).length) return {};
+    if (!this.vaultResolve) {
+      if (Object.values(spec).some((v) => v.startsWith("vault:"))) {
+        throw new ToolError("TASK_NOT_ALLOWED", "env merujuk vault: tetapi vault server tidak tersedia");
+      }
+      return { ...spec };
+    }
+    return this.vaultResolve(spec);
+  }
 
   listTasks() {
     return Object.entries(this.tasks).map(([name, d]) => ({
@@ -98,9 +128,14 @@ export class TaskRunner {
     let output: string;
     let nextOffset: number;
     let truncated = false;
+    // Offset `since` dari respons sebelumnya bisa bergeser bila ring buffer
+    // membuang chunk lama (droppedChars) — koreksi ke jendela yang masih ada.
+    const dropped = job.output.droppedChars;
+    const effectiveSince = since > 0 && since < dropped ? dropped : since;
+    const offsetAdjusted = effectiveSince !== since;
     if (since > 0) {
-      output = full.slice(since, since + PAGE);
-      nextOffset = since + output.length;
+      output = full.slice(effectiveSince, effectiveSince + PAGE);
+      nextOffset = effectiveSince + output.length;
       truncated = nextOffset < full.length;
     } else {
       output = full.length > PAGE ? full.slice(-PAGE) : full;
@@ -118,6 +153,7 @@ export class TaskRunner {
       outputBytes: full.length,
       truncated,
       nextOffset,
+      ...(offsetAdjusted ? { offsetAdjusted: true, droppedChars: dropped } : {}),
       diagnostics: job.diagnostics,
     };
   }
@@ -137,13 +173,20 @@ export class TaskRunner {
   async run(task: string, args: Record<string, string> = {}, waitSeconds = 55): Promise<Record<string, unknown>> {
     const def = this.tasks[task];
     if (!def) throw new ToolError("TASK_NOT_ALLOWED", `task '${task}' tidak ada di allowlist`, { hint: `Task tersedia: ${Object.keys(this.tasks).join(", ") || "(kosong — daftarkan dulu dengan register_task, atau tulis devbridge.config.json di root project)"}` });
-    const activeId = this.activeByTask.get(task);
-    if (activeId) {
-      const active = this.jobs.get(activeId)!;
-      return { ...this.snapshot(active), note: "task yang sama sudah berjalan; job_id aktif dikembalikan" };
-    }
     const extra = this.validateArgs(def, args);
-    const job = this.startJob(task, def, extra);
+    // Dedupe hanya untuk task+args yang SAMA PERSIS — args berbeda harus job baru,
+    // bukan diam-diam mengembalikan output job lama.
+    const dedupeKey = `${task}:${createHash("sha256").update(JSON.stringify(extra)).digest("hex").slice(0, 12)}`;
+    const activeId = this.activeByTask.get(dedupeKey);
+    if (activeId) {
+      const active = this.jobs.get(activeId);
+      if (active && active.status === "running") {
+        return { ...this.snapshot(active), note: "task dengan argumen yang sama sudah berjalan; job_id aktif dikembalikan" };
+      }
+      this.activeByTask.delete(dedupeKey);
+    }
+    const envExtra = this.resolveEnvExtra(def.env);
+    const job = this.startJob(task, def, extra, { dedupeKey, envExtra, secrets: Object.values(envExtra).filter((v) => v.length >= 4) });
     const waitMs = Math.max(0, Math.min(waitSeconds, 60)) * 1000;
     if (waitMs > 0) {
       const raced = await Promise.race([job.promise.then(() => "done" as const), new Promise<"running">((r) => setTimeout(() => r("running"), waitMs))]);
@@ -158,7 +201,7 @@ export class TaskRunner {
    * shellCommand: lewat shell sistem (cmd.exe/sh) untuk pipeline/redirect.
    * Job-nya sama persis dengan run_task: snapshot/get_task_output/cancel_task berlaku.
    */
-  async runAdHoc(spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number }, waitSeconds = 55): Promise<Record<string, unknown>> {
+  async runAdHoc(spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number; env?: Record<string, string> }, waitSeconds = 55): Promise<Record<string, unknown>> {
     const isShell = !!spec.shellCommand;
     if (!isShell) {
       if (!spec.cmd || !spec.cmd.trim() || spec.cmd.length > 500 || spec.cmd.includes("\0")) throw new ToolError("TASK_NOT_ALLOWED", "cmd kosong/melebihi batas");
@@ -175,11 +218,14 @@ export class TaskRunner {
       timeoutMs: Math.min(Math.max(spec.timeoutMs ?? 300_000, 1000), 86_400_000),
       parser: /tsc/.test(label) ? "tsc" : "none",
     };
+    const envExtra = this.resolveEnvExtra(spec.env);
     const job = this.startJob(label, def, [], {
       cmd: spec.cmd,
       args: spec.args ?? [],
       shellCommand: spec.shellCommand,
       displayName: label,
+      envExtra,
+      secrets: Object.values(envExtra).filter((v) => v.length >= 4),
     });
     const waitMs = Math.max(0, Math.min(waitSeconds, 60)) * 1000;
     if (waitMs > 0) {
@@ -189,8 +235,23 @@ export class TaskRunner {
     return { ...this.snapshot(job), command: label };
   }
 
-  private startJob(task: string, def: TaskDef, extraArgs: string[], override?: { cmd?: string; args?: string[]; shellCommand?: string; displayName?: string }): Job {
+  /** Buang job selesai tertua agar map jobs tidak tumbuh tanpa batas. */
+  private pruneJobs() {
+    const MAX_JOBS = 100;
+    const MAX_FINISHED = 50;
+    if (this.jobs.size <= MAX_JOBS) return;
+    let finished = [...this.jobs.values()].filter((j) => j.status !== "running");
+    finished.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    for (const j of finished) {
+      if (this.jobs.size <= MAX_FINISHED) break;
+      this.jobs.delete(j.id);
+    }
+  }
+
+  private startJob(task: string, def: TaskDef, extraArgs: string[], override?: { cmd?: string; args?: string[]; shellCommand?: string; displayName?: string; dedupeKey?: string; envExtra?: Record<string, string>; secrets?: string[] }): Job {
+    this.pruneJobs();
     const id = randomUUID();
+    const activeKey = override?.dedupeKey ?? task;
     const output = new RingBuffer(this.maxOutputBytes);
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
@@ -199,7 +260,8 @@ export class TaskRunner {
       cwd: this.root,
       shell: false,
       detached: process.platform !== "win32",
-      env: cleanEnv(process.env),
+      env: { ...cleanEnv(process.env), ...(override?.envExtra ?? {}) },
+      windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     };
     const child = override?.shellCommand
@@ -211,7 +273,7 @@ export class TaskRunner {
       promise: Promise.resolve(undefined as unknown as Job),
     };
     this.jobs.set(id, job);
-    this.activeByTask.set(task, id);
+    this.activeByTask.set(activeKey, id);
     this.bus.emitEvent({ type: "task.started", jobId: id, task });
 
     const timer = setTimeout(() => {
@@ -223,8 +285,18 @@ export class TaskRunner {
     }, timeoutMs);
     timer.unref?.(); // timer job tidak boleh menahan proses saat shutdown
 
+    // Nilai secret hasil resolve vault: diganti literalnya dari output (termasuk
+    // varian URL-encoded/base64) — regex statis saja tidak menangkap secret bebas.
+    const secretVariants: string[] = [];
+    for (const s of override?.secrets ?? []) {
+      for (const v of [s, safeEncodeURIComponent(s), Buffer.from(s, "utf8").toString("base64")]) {
+        if (v.length >= 4 && !secretVariants.includes(v)) secretVariants.push(v);
+      }
+    }
+    secretVariants.sort((a, b) => b.length - a.length);
     const onData = (d: Buffer) => {
-      const text = redactSecrets(d.toString("utf8"));
+      let text = redactSecrets(d.toString("utf8"));
+      for (const v of secretVariants) text = text.split(v).join("[REDACTED_VAULT]");
       output.push(text);
       this.bus.emitEvent({ type: "task.output", jobId: id, task, chunk: text });
     };
@@ -241,7 +313,7 @@ export class TaskRunner {
         job.durationMs = Date.now() - t0;
         job.diagnostics = parseDiagnostics(def.parser, output.text());
         if (def.parser === "tsc") this.lastDiagnostics = job.diagnostics;
-        if (this.activeByTask.get(task) === id) this.activeByTask.delete(task);
+        if (this.activeByTask.get(activeKey) === id) this.activeByTask.delete(activeKey);
         this.bus.emitEvent({ type: "task.done", jobId: id, task, exitCode: code });
         resolve(job);
       });
@@ -252,6 +324,11 @@ export class TaskRunner {
   private killChild(job: Job, signal: string) {
     const pid = job.child?.pid;
     if (!pid) return;
+    if (process.platform === "win32") {
+      // tree-kill memanggil taskkill tanpa windowsHide -> blink console di Windows.
+      execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
+      return;
+    }
     try {
       treeKill(pid, signal, () => {});
     } catch {

@@ -1,18 +1,23 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type { EventBus } from "../util/eventBus.js";
+import { freshEnv, resolveCommand } from "../core/commandEnv.js";
 
 export type TunnelStatus = "off" | "starting" | "connected" | "failed";
 export type TunnelMode = "quick" | "named" | "off";
+
+const MAX_RESTARTS = 10;
 
 export class TunnelManager {
   status: TunnelStatus = "off";
   publicUrl?: string;
   mode: TunnelMode = "off";
+  lastError: string | null = null;
   private proc?: ChildProcess;
   private restartCount = 0;
   private intentionallyStopped = false;
   private startArgs?: { mode: TunnelMode; port: number; name?: string; hostname?: string };
   private restartTimer?: ReturnType<typeof setTimeout>;
+  private errorTail: string[] = [];
 
   constructor(private bus: EventBus) {}
 
@@ -22,37 +27,58 @@ export class TunnelManager {
   }
 
   info() {
-    return { status: this.status, mode: this.mode, publicUrl: this.publicUrl ?? null, urlMcp: this.publicUrl ? `${this.publicUrl}/mcp` : null };
+    return { status: this.status, mode: this.mode, publicUrl: this.publicUrl ?? null, urlMcp: this.publicUrl ? `${this.publicUrl}/mcp` : null, lastError: this.lastError };
   }
 
-  start(opts: { mode: TunnelMode; port: number; name?: string; hostname?: string }) {
+  start(opts: { mode: TunnelMode; port: number; name?: string; hostname?: string }, internalRestart = false) {
     if (opts.mode === "off") return this.stop();
+    if (!internalRestart) this.restartCount = 0; // start manual oleh pengguna me-reset budget restart
     this.startArgs = opts;
     this.mode = opts.mode;
-    this.intentionallyStopped = false;
-    if (this.proc) {
-      try { this.proc.kill("SIGTERM"); } catch { /* abaikan */ }
-      this.proc = undefined;
+    // Lepas proses lama DULU dari this.proc agar handler exit-nya (guard identitas
+    // di bawah) tidak merusak status proses baru.
+    const old = this.proc;
+    this.proc = undefined;
+    if (old) {
+      try { old.kill("SIGTERM"); } catch { /* abaikan */ }
     }
+    this.intentionallyStopped = false;
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    this.lastError = null;
+    this.errorTail = [];
     const args =
       opts.mode === "quick"
         ? ["tunnel", "--url", `http://127.0.0.1:${opts.port}`, "--no-autoupdate"]
         : ["tunnel", "--no-autoupdate", "run", opts.name!];
     this.set("starting");
     this.bus.emitEvent({ type: "activity", entry: { tool: "tunnel.start", detail: opts.mode } } as never);
-    const proc = spawn("cloudflared", args, { stdio: ["ignore", "pipe", "pipe"], shell: false });
+    const proc = spawn(resolveCommand("cloudflared") ?? "cloudflared", args, { stdio: ["ignore", "pipe", "pipe"], shell: false, env: freshEnv(), windowsHide: true });
     this.proc = proc;
 
+    let startTimeout: ReturnType<typeof setTimeout> | undefined;
+    const noteError = (line: string) => {
+      const t = line.trim();
+      if (!t) return;
+      this.errorTail.push(t.slice(0, 300));
+      if (this.errorTail.length > 5) this.errorTail.shift();
+    };
+    const captureLastError = () => {
+      this.lastError = this.errorTail.slice(-3).join(" | ") || null;
+    };
     const onLine = (line: string) => {
+      if (this.proc !== proc) return;
+      noteError(line);
       const m = line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
       if (m) {
         this.publicUrl = m[0];
         this.restartCount = 0;
+        if (startTimeout) clearTimeout(startTimeout);
         this.set("connected");
       }
       if (opts.mode === "named" && /Registered tunnel connection/i.test(line)) {
         this.publicUrl = opts.hostname ? `https://${opts.hostname}` : this.publicUrl;
         this.restartCount = 0;
+        if (startTimeout) clearTimeout(startTimeout);
         this.set("connected");
       }
     };
@@ -65,16 +91,24 @@ export class TunnelManager {
         lines.forEach(onLine);
       });
     }
-    const startTimeout = setTimeout(() => {
-      if (this.status === "starting") this.set("failed");
+    startTimeout = setTimeout(() => {
+      if (this.proc === proc && this.status === "starting") {
+        captureLastError();
+        this.set("failed");
+      }
     }, 30_000);
+    startTimeout.unref?.();
     proc.on("error", () => {
-      clearTimeout(startTimeout);
-      if (!this.intentionallyStopped) this.set("failed");
+      if (startTimeout) clearTimeout(startTimeout);
+      if (this.proc !== proc || this.intentionallyStopped) return;
+      captureLastError();
+      this.set("failed");
     });
-    proc.on("exit", () => {
-      clearTimeout(startTimeout);
-      if (this.intentionallyStopped) return;
+    proc.on("exit", (code, signal) => {
+      if (startTimeout) clearTimeout(startTimeout);
+      if (this.proc !== proc || this.intentionallyStopped) return;
+      captureLastError();
+      if (!this.lastError) this.lastError = `cloudflared keluar (code=${code ?? "null"}, signal=${signal ?? "null"})`;
       this.set("failed");
       this.scheduleRestart();
     });
@@ -82,12 +116,17 @@ export class TunnelManager {
 
   private scheduleRestart() {
     if (this.intentionallyStopped || !this.startArgs) return;
+    if (this.restartCount >= MAX_RESTARTS) {
+      this.set("failed");
+      return;
+    }
     const backoff = Math.min(30_000, 1000 * 2 ** this.restartCount);
     this.restartCount++;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = setTimeout(() => {
-      if (!this.intentionallyStopped && this.startArgs) this.start(this.startArgs);
+      if (!this.intentionallyStopped && this.startArgs) this.start(this.startArgs, true);
     }, backoff);
+    this.restartTimer.unref?.();
   }
 
   stop() {

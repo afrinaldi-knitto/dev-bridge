@@ -13,13 +13,52 @@ export const TaskDefSchema = z.object({
   // nama argumen yang boleh diteruskan caller, mis. { pattern: "string" }.
   // Nilai divalidasi ketat di TaskRunner (hanya [A-Za-z0-9._\-/ ]).
   argsSchema: z.record(z.enum(["string"])).optional(),
+  // Env tambahan proses anak; nilai "vault:NAMA" diambil dari vault lokal server (model tidak melihat nilainya).
+  env: z.record(z.string()).optional(),
 });
 export type TaskDef = z.infer<typeof TaskDefSchema>;
+
+export const SecurityProfile = z.enum(["safe", "dev", "full"]);
+export type SecurityProfileValue = z.infer<typeof SecurityProfile>;
+
+/** Satu langkah verifikasi: nama task allowlist ATAU perintah langsung. */
+export const VerifyStepSchema = z.object({
+  task: z.string().min(1).optional(),
+  cmd: z.string().min(1).optional(),
+  args: z.array(z.string()).default([]).optional(),
+  parser: z.enum(["tsc", "none"]).optional(),
+  timeoutMs: z.number().int().positive().optional(),
+});
+export type VerifyStep = z.infer<typeof VerifyStepSchema>;
+
+/** Smoke test: jalankan perintah, tunggu pola siap / URL menjawab, lalu hentikan. */
+export const SmokeDefSchema = z.object({
+  cmd: z.string().min(1),
+  args: z.array(z.string()).default([]).optional(),
+  readyPattern: z.string().optional(),
+  url: z.string().url().optional(),
+  timeoutMs: z.number().int().positive().optional(),
+  stopAfter: z.boolean().optional(),
+});
+export type SmokeDef = z.infer<typeof SmokeDefSchema>;
+
+export const VerifyConfigSchema = z.object({
+  quick: z.array(VerifyStepSchema).optional(),
+  full: z.array(VerifyStepSchema).optional(),
+  smoke: SmokeDefSchema.optional(),
+});
+export type VerifyConfig = z.infer<typeof VerifyConfigSchema>;
 
 export const ProjectConfigSchema = z.object({
   // false (default): edit LANGSUNG ke file sasaran, tanpa backup otomatis.
   // true: backup per-file ke .devbridge/backups sebelum mutasi pertama per sesi.
   autoCheckpoint: z.boolean().optional(),
+  // true (default): server otomatis menjalankan verify quick (ter-debounce) setelah batch edit agent.
+  autoVerify: z.boolean().optional(),
+  // Profil keamanan perintah bebas: safe (ketat) / dev (default, risky=ask) / full (percaya penuh).
+  securityProfile: SecurityProfile.optional(),
+  // Profil verifikasi deterministik untuk tool verify_project (quick/full/smoke).
+  verify: VerifyConfigSchema.optional(),
   // OAuth (untuk Gemini): discovery + DCR + authorization-code+PKCE.
   // false = hanya Bearer token statis / secret-path yang diterima di /mcp.
   oauthEnabled: z.boolean().optional(),

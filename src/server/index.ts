@@ -42,19 +42,27 @@ export async function startDevBridge(opts: {
   const server = createServer(app);
   // Retry singkat bila port masih dipegang proses lama (restart dari UI):
   // proses baru diluncurkan sebelum proses lama benar-benar keluar.
-  for (let attempt = 0; ; attempt++) {
+  // Listener "error" dilepas di semua jalur agar tidak menumpuk antar percobaan.
+  let listenErr: unknown = null;
+  for (let attempt = 0; attempt < 25; attempt++) {
     try {
       await new Promise<void>((resolve, reject) => {
-        const onErr = (e: NodeJS.ErrnoException) => reject(e);
+        const onErr = (e: NodeJS.ErrnoException) => {
+          server.removeListener("error", onErr);
+          reject(e);
+        };
         server.once("error", onErr);
         server.listen(port, "127.0.0.1", () => { server.removeListener("error", onErr); resolve(); });
       });
+      listenErr = null;
       break;
     } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code !== "EADDRINUSE" || attempt >= 24) throw e;
+      listenErr = e;
+      if ((e as NodeJS.ErrnoException)?.code !== "EADDRINUSE") throw e;
       await new Promise((r) => setTimeout(r, 250));
     }
   }
+  if (listenErr) throw listenErr;
   const actualPort = (server.address() as { port: number }).port;
   ctx.port = actualPort;
   if (opts.withWatcher !== false) {

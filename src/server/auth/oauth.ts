@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { globalConfigDir } from "./token.js";
 
@@ -38,6 +38,8 @@ export interface OAuthClient {
   redirectUris: string[];
   source: "static" | "dynamic";
   createdAt: string;
+  /** Client dinamis hanya boleh client_credentials bila pemilik mesin menyetujuinya di UI. */
+  approved?: boolean;
 }
 
 export interface PendingAuth {
@@ -115,9 +117,35 @@ export class OAuthService {
     try {
       mkdirSync(path.dirname(file), { recursive: true });
       writeFileSync(file, JSON.stringify(data, null, 2), "utf8");
+      try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
     } catch {
       /* best-effort (direktori home tidak dapat ditulis) */
     }
+  }
+
+  /** Pangkas token kedaluwarsa, code, pending lama, dan client DCR berlebih (endpoint register terbuka ke internet). */
+  prune() {
+    const now = Date.now();
+    let tokensChanged = false;
+    for (const [h, r] of this.accessTokens) {
+      if (r.expiresAt && r.expiresAt < now) { this.accessTokens.delete(h); tokensChanged = true; }
+    }
+    for (const [code, r] of this.codes) {
+      if (r.expiresAt < now) this.codes.delete(code);
+    }
+    this.prunePending();
+    const dyn = [...this.clients.values()]
+      .filter((c) => c.source === "dynamic")
+      // Yang terburuk dulu yang terbuang: belum disetujui & paling tua.
+      .sort((a, b) => (a.approved === true ? 1 : 0) - (b.approved === true ? 1 : 0) || a.createdAt.localeCompare(b.createdAt));
+    let clientsChanged = false;
+    while (dyn.length > 100) {
+      const old = dyn.shift()!;
+      this.clients.delete(old.clientId);
+      clientsChanged = true;
+    }
+    if (tokensChanged) this.persistTokens();
+    if (clientsChanged) this.persistClients();
   }
   private loadPersisted() {
     const cj = this.readJson<{ clients?: OAuthClient[] }>(this.clientsFile(), {});
@@ -167,6 +195,7 @@ export class OAuthService {
         throw new OAuthError("invalid_redirect_uri", 400, `redirect_uri harus https (atau localhost untuk dev): ${u}`);
       }
     }
+    this.prune();
     const clientId = `dyn_${rand(12)}`;
     const clientSecret = rand(32);
     this.clients.set(clientId, {
@@ -175,9 +204,27 @@ export class OAuthService {
       redirectUris: urisRaw,
       source: "dynamic",
       createdAt: new Date().toISOString(),
+      approved: false,
     });
     this.persistClients();
     return { client_id: clientId, client_secret: clientSecret, redirect_uris: urisRaw };
+  }
+
+  /** Daftar client untuk panel UI lokal (tanpa secret/hash). */
+  listClients(): { clientId: string; source: "static" | "dynamic"; redirectUris: string[]; createdAt: string; approved: boolean }[] {
+    const dyn = [...this.clients.values()]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((c) => ({ clientId: c.clientId, source: c.source, redirectUris: c.redirectUris, createdAt: c.createdAt, approved: c.approved === true }));
+    return [{ clientId: this.staticClientId, source: "static", redirectUris: [], createdAt: "", approved: true }, ...dyn];
+  }
+
+  /** Pemilik mesin menyetujui satu client dinamis (mis. backend connector) di UI lokal. */
+  approveClient(clientId: string): boolean {
+    const c = this.clients.get(clientId);
+    if (!c || c.source !== "dynamic") return false;
+    c.approved = true;
+    this.persistClients();
+    return true;
   }
 
   isAllowedRedirect(clientId: string, redirectUri: string): boolean {
@@ -187,7 +234,7 @@ export class OAuthService {
     } catch {
       return false;
     }
-    if (GOOGLE_REDIRECT_HOSTS.has(url.hostname)) return true;
+    if (GOOGLE_REDIRECT_HOSTS.has(url.hostname)) return url.protocol === "https:";
     if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return true;
     const c = this.findClient(clientId);
     return !!c && c.redirectUris.includes(redirectUri);
@@ -196,7 +243,7 @@ export class OAuthService {
   // ---------- authorize (pending approval) ----------
   private prunePending() {
     const now = Date.now();
-    for (const [id, p] of this.pending) if (p.expiresAt < now && p.status === "pending") this.pending.delete(id);
+    for (const [id, p] of this.pending) if (p.expiresAt < now) this.pending.delete(id);
   }
 
   validateAuthorizeParams(params: {
@@ -365,6 +412,15 @@ export class OAuthService {
   clientCredentials(args: { clientId: string; clientSecret: string; scope?: string }) {
     if (!this.enabled) throw new OAuthError("server_error", 503, "OAuth dinonaktifkan.");
     this.requireClient(args.clientId, args.clientSecret);
+    // KRITIS: client dinamis hasil DCR (siapa pun di internet bisa mendaftar) TIDAK
+    // BOLEH menukar client_credentials sendiri — itu bypass persetujuan pemilik.
+    // Boleh hanya bila: client statis milik pemilik, ATAU client dinamis yang sudah
+    // disetujui eksplisit pemilik di UI (mis. backend connector Claude yang memakai
+    // client_credentials setelah pendaftaran awalnya disetujui manusia).
+    const client = this.findClient(args.clientId);
+    if (!client || !(client.source === "static" || client.approved === true)) {
+      throw new OAuthError("unauthorized_client", 401, "grant_type client_credentials hanya untuk client statis atau client dinamis yang sudah disetujui pemilik di UI DevBridge.");
+    }
     return this.mintTokens(args.clientId, args.scope || "mcp", false);
   }
 
@@ -406,6 +462,7 @@ export function loadOrCreateOAuthSecretSync(): string {
       /* abaikan */
     }
     writeFileSync(file, JSON.stringify({ ...cur, oauthClientSecret: secret }, null, 2), "utf8");
+    try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
   } catch {
     /* fallback: secret ephemeral sesi ini */
   }

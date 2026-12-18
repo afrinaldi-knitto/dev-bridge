@@ -3,6 +3,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { guessMime } from "./fileService.js";
 import { isDenied, relPosix, resolveSafeDetailed } from "./pathGuard.js";
+import { freshEnv } from "./commandEnv.js";
 
 export type ChangeKind = "created" | "modified" | "deleted";
 
@@ -165,7 +166,7 @@ export class ChangeService {
 
   private runGit(args: string[]): Promise<{ stdout: string; code: number }> {
     return new Promise((resolve) => {
-      execFile("git", args, { cwd: this.root, maxBuffer: 8_000_000 }, (err, stdout) => {
+      execFile("git", args, { cwd: this.root, maxBuffer: 8_000_000, env: freshEnv(), windowsHide: true }, (err, stdout) => {
         resolve({ stdout: String(stdout ?? ""), code: err ? ((err as any).code === "ENOENT" ? -1 : 1) : 0 });
       });
     });

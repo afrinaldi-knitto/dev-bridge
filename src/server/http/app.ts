@@ -1,12 +1,13 @@
 import { readFile, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
-import { refreshProjectTasks, type Ctx } from "../context.js";
+import { persistPolicy, refreshProjectTasks, type Ctx } from "../context.js";
+import { freshEnv, refreshFreshPath, resolveCommand } from "../core/commandEnv.js";
 import { GuardError, ToolError } from "../core/pathGuard.js";
 import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
 import { mountMcp } from "../mcp/route.js";
@@ -37,13 +38,13 @@ const ah = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Requ
 export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", true); // X-Forwarded-Proto dari Cloudflare Tunnel -> origin publik benar (https)
+  app.set("trust proxy", "loopback"); // hanya proxy lokal (cloudflared) yang dipercaya meneruskan X-Forwarded-*
 
   // /mcp dipasang PALING PERTAMA dengan bearer auth-nya sendiri (boleh lewat tunnel).
   mountMcp(app, ctx);
   // OAuth discovery/authorize/token juga harus bisa dijangkau klien cloud (Gemini)
   // lewat tunnel; rute UI/API lain tetap diblokir localOnly di bawah.
-  mountOAuth(app, ctx);
+  mountOAuth(app, ctx, opts.launchKey);
 
   app.use(localOnly({ port: ctx.port, launchKey: opts.launchKey }));
   app.use(express.json({ limit: "4mb" }));
@@ -100,8 +101,17 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   app.get("/api/approvals", (_req, res) => res.json({ pending: ctx.policy.listPending(), policy: ctx.policy.all(), killSwitch: ctx.policy.killSwitch }));
   app.post("/api/approvals/:id", ah(async (req, res) => res.json({ decided: ctx.policy.decide(req.params.id!, req.body?.decision === "approve") })));
   app.put("/api/policy", ah(async (req, res) => {
-    ctx.policy.set(String(req.body.tool), req.body.value);
-    res.json({ policy: ctx.policy.all() });
+    const tool = String(req.body?.tool ?? "");
+    const value = String(req.body?.value ?? "");
+    if (!/^[a-z][a-z0-9_]*$/.test(tool) || tool.length > 64) {
+      return res.status(400).json({ error: "INVALID_POLICY", message: `nama tool tidak valid: ${JSON.stringify(tool)}` });
+    }
+    if (!["allow", "ask", "deny"].includes(value)) {
+      return res.status(400).json({ error: "INVALID_POLICY", message: `nilai policy harus allow|ask|deny: ${JSON.stringify(value)}` });
+    }
+    // Persist ke devbridge.config.json agar tidak hilang saat restart.
+    const policy = await persistPolicy(ctx, tool, value as "allow" | "ask" | "deny");
+    res.json({ policy });
   }));
   app.post("/api/killswitch", ah(async (req, res) => {
     ctx.policy.killSwitch = !!req.body?.on;
@@ -113,11 +123,24 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   // ---- Checkpoints / git ----
   app.get("/api/checkpoints", ah(async (_req, res) => res.json({ checkpoints: await ctx.checkpoints.list() })));
   app.post("/api/checkpoints", ah(async (_req, res) => {
-    const id = await ctx.checkpoints.createManual();
-    ctx.bus.emitEvent({ type: "checkpoint.created", id });
-    res.json({ checkpointId: id });
+    // Tombol "+ Checkpoint sekarang" = snapshot SELURUH project (sama seperti git_checkpoint agent).
+    const snap = await ctx.checkpoints.snapshotAll();
+    ctx.bus.emitEvent({ type: "checkpoint.created", id: snap.id });
+    res.json({ checkpointId: snap.id, files: snap.files, skippedLarge: snap.skippedLarge });
   }));
   app.post("/api/checkpoints/:id/restore", ah(async (req, res) => res.json(await ctx.checkpoints.restore(req.params.id!))));
+
+  // ---- Vault secret lokal (hanya nama yang terekspos; nilai TIDAK pernah dibaca balik lewat API) ----
+  app.get("/api/vault", (_req, res) => res.json({ keys: ctx.vault.names() }));
+  app.post("/api/vault", ah(async (req, res) => {
+    ctx.vault.set(String(req.body?.name ?? ""), String(req.body?.value ?? ""));
+    ctx.activity.record({ source: "ui", tool: "vault.set", argsSummary: String(req.body?.name ?? ""), ok: true, durationMs: 0 });
+    res.json({ keys: ctx.vault.names() });
+  }));
+  app.delete("/api/vault/:name", ah(async (req, res) => {
+    const removed = ctx.vault.delete(String(req.params.name ?? ""));
+    res.json({ removed, keys: ctx.vault.names() });
+  }));
   // ---- Changes (panel kiri UI: dibuat/diubah/dihapus + diff) ----
   app.get("/api/changes", ah(async (_req, res) => res.json(await ctx.changes.listChanges())));
   app.get("/api/changes/diff", ah(async (req, res) => res.json(await ctx.changes.getDiff(String(req.query.path ?? "")))));
@@ -159,6 +182,8 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
 
   // ---- OAuth pending approvals (lokal saja; yang datang via tunnel menunggu di sini) ----
   app.get("/api/oauth/pending", (_req, res) => res.json({ pending: ctx.oauth.listPending() }));
+  app.get("/api/oauth/clients", (_req, res) => res.json({ clients: ctx.oauth.listClients() }));
+  app.post("/api/oauth/clients/:id/approve", ah(async (req, res) => res.json({ approved: ctx.oauth.approveClient(req.params.id!) })));
   app.post("/api/oauth/pending/:id", ah(async (req, res) => {
     const p = ctx.oauth.decidePending(req.params.id!, req.body?.decision === "approve");
     res.json({ decided: !!p, status: p?.status ?? "expired" });
@@ -217,8 +242,11 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
 
   // ---- Doctor (kartu Pemeriksaan di layar Hubungkan) ----
   app.get("/api/doctor", ah(async (_req, res) => {
+    await refreshFreshPath().catch(() => ""); // deteksi tool yang baru di-install selalu akurat di sini
     const chk = (cmd: string, args: string[]) => new Promise<{ ok: boolean; detail: string }>((resolve) => {
-      execFile(cmd, args, { timeout: 10_000 }, (err, stdout) => resolve({ ok: !err, detail: err ? "tidak ditemukan" : stdout.trim().split("\n")[0]! }));
+      // PATH segar registry: rg/git yang baru di-install tetap terdeteksi walau server sudah lama jalan.
+      const exe = resolveCommand(cmd) ?? cmd;
+      execFile(exe, args, { timeout: 10_000, env: freshEnv(), windowsHide: true }, (err, stdout) => resolve({ ok: !err, detail: err ? "tidak ditemukan" : stdout.trim().split("\n")[0]! }));
     });
     const [git, rg] = await Promise.all([chk("git", ["--version"]), chk("rg", ["--version"])]);
     const cf = await cloudflaredVersion();
@@ -238,18 +266,26 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
     if (!st?.isDirectory()) throw new ToolError("NOT_FOUND", `folder project tidak ditemukan: ${root}`);
     const tunnel = ["quick", "named", "off"].includes(String(req.body?.tunnel)) ? String(req.body.tunnel) : "off";
     const cliPath = path.resolve(process.argv[1] ?? "");
-    if (!cliPath.endsWith(".js")) throw new ToolError("INTERNAL", "entry CLI tidak ditemukan untuk restart");
+    if (!cliPath.endsWith(".js")) throw new ToolError("INTERNAL", "entry CLI tidak ditemukan untuk restart", { hint: "Restart dari UI hanya bekerja dari build dist (node bin/devbridge.js start). Di mode dev (tsx watch), restart manual di terminal." });
     const launchKey = randomBytes(24).toString("base64url");
     const args = [cliPath, "start", "--root", root, "--port", String(ctx.port), "--tunnel", tunnel, "--launch-key", launchKey];
     if (tunnel === "named") {
       if (req.body?.name) args.push("--name", String(req.body.name));
       if (req.body?.hostname) args.push("--hostname", String(req.body.hostname));
     }
+    // Bersihkan log relaunch lama: simpan hanya 5 terbaru.
+    try {
+      const logs = readdirSync(tmpdir())
+        .filter((f) => f.startsWith("devbridge-relaunch-") && f.endsWith(".log"))
+        .map((f) => ({ f, t: statSync(path.join(tmpdir(), f)).mtimeMs }))
+        .sort((a, b) => b.t - a.t);
+      for (const old of logs.slice(5)) unlinkSync(path.join(tmpdir(), old.f));
+    } catch { /* abaikan */ }
     const logFile = path.join(tmpdir(), `devbridge-relaunch-${Date.now()}.log`);
     const fd = openSync(logFile, "a");
     let child;
     try {
-      child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), windowsHide: true });
+      child = spawn(process.execPath, args, { detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), windowsHide: true, env: freshEnv() });
     } finally {
       closeSync(fd);
     }

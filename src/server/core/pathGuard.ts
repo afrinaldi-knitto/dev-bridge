@@ -43,8 +43,10 @@ export function isDenied(relPosix: string, denylist: string[]): boolean {
 }
 
 export function matchGlob(pat: string, s: string): boolean {
-  const re = new RegExp("^" + pat.split("*").map(escapeRe).join(".*") + "$");
-  return re.test(s);
+  // NTFS di Windows case-insensitive: ".ENV" HARUS cocok pola ".env".
+  const norm = (v: string) => (process.platform === "win32" ? v.toLowerCase() : v);
+  const re = new RegExp("^" + norm(pat).split("*").map(escapeRe).join(".*") + "$");
+  return re.test(norm(s));
 }
 function escapeRe(s: string) {
   return s.replace(/[.+^${}()|[\]\\]/g, "\\$&");
@@ -54,13 +56,15 @@ function escapeRe(s: string) {
 export const WRITE_DENY_PREFIXES = [".git/", ".devbridge/"];
 
 export function isWriteDenied(relPosix: string): boolean {
-  if (WRITE_DENY_PREFIXES.some((p) => relPosix === p.slice(0, -1) || relPosix.startsWith(p))) return true;
+  // Windows NTFS case-insensitive: ".GIT/hooks" sama dengan ".git/hooks".
+  const rel = process.platform === "win32" ? relPosix.toLowerCase() : relPosix;
+  if (WRITE_DENY_PREFIXES.some((p) => rel === p.slice(0, -1) || rel.startsWith(p))) return true;
   // CATATAN: devbridge.config.json SENGAJA boleh ditulis agent (keputusan pemilik:
   // agent mengelola task-nya sendiri lewat register_task / edit config langsung,
   // langsung berlaku via live-reload). Risiko sadar-sadar diterima — pemilik bisa
   // memasang policy "ask" pada register_task/write_file, atau kill switch, kapan pun.
   // node_modules: tulis ditolak (melindungi pohon dependensi), baca masih boleh kecuali file besar.
-  if (relPosix === "node_modules" || relPosix.startsWith("node_modules/")) return true;
+  if (rel === "node_modules" || rel.startsWith("node_modules/")) return true;
   return false;
 }
 

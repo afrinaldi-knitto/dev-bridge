@@ -46,6 +46,14 @@ export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   unregister_task: "allow",
   run_command: "allow",
   run_shell: "allow",
+  begin_task: "allow",
+  end_task: "allow",
+  verify_project: "allow",
+  get_skill: "allow",
+  review_changes: "allow",
+  audit_project: "allow",
+  get_handoff: "allow",
+  impact_analysis: "allow",
 };
 
 export const DEFAULT_LIMITS = {
@@ -59,6 +67,8 @@ export const DEFAULT_LIMITS = {
 export function defaultProjectConfig(): ProjectConfig {
   return {
     autoCheckpoint: false,
+    autoVerify: true,
+    securityProfile: "dev",
     oauthEnabled: true,
     tasks: {},
     policy: { ...DEFAULT_POLICY },

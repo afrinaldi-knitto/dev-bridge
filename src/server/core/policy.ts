@@ -54,8 +54,20 @@ export class PolicyEngine {
     return true;
   }
 
-  /** Paksa jalur approval (dipakai policy per-task, mis. install=ask, yang di luar peta policy tool). */
-  async askApproval(tool: string, detail: string, timeoutMs = 45_000): Promise<void> {
+  /** Ganti seluruh peta policy sekaligus (live-reload config). */
+  replaceAll(policy: Record<string, PolicyValue>) {
+    for (const k of Object.keys(this.policy)) delete this.policy[k];
+    Object.assign(this.policy, policy);
+  }
+
+  private assertKillSwitch(tool: string) {
+    const base = tool.split(":")[0]!;
+    if (this.killSwitch && MUTATING.has(base)) {
+      throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: semua mutasi agent ditolak.", { hint: "Matikan kill switch di UI bila ingin melanjutkan." });
+    }
+  }
+
+  private async awaitApproval(tool: string, detail: string, timeoutMs: number): Promise<void> {
     const id = randomUUID();
     const approved = await new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
@@ -69,29 +81,38 @@ export class PolicyEngine {
     if (!approved) throw new ToolError("APPROVAL_TIMEOUT", `Aksi ${tool} tidak disetujui tepat waktu / ditolak pengguna.`, { hint: "Jelaskan alasannya ke pengguna; setelah disetujui di UI, coba lagi." });
   }
 
+  /** Paksa jalur approval (dipakai policy per-task, mis. install=ask, yang di luar peta policy tool). */
+  async askApproval(tool: string, detail: string, timeoutMs = 45_000): Promise<void> {
+    this.assertKillSwitch(tool);
+    await this.awaitApproval(tool, detail, timeoutMs);
+  }
+
+  /**
+   * Gerbang berbasis klasifikasi risiko (commandRisk): pola deny selalu ditolak,
+   * pola ask selalu menunggu approval di UI — keduanya mengesampingkan policy
+   * "allow" pada peta tool. Policy "deny" pada tool tetap menang di atas segalanya.
+   */
+  async checkWithRisk(tool: string, detail: string, decision: "allow" | "ask" | "deny", reasons: string[] = [], timeoutMs = 45_000): Promise<void> {
+    this.assertKillSwitch(tool);
+    const mode = this.get(tool);
+    if (mode === "deny") throw new ToolError("APPROVAL_DENIED", `Tool ${tool} dinonaktifkan oleh policy.`);
+    if (decision === "deny") {
+      throw new ToolError("APPROVAL_DENIED", `Perintah ditolak karena pola berbahaya: ${reasons.join("; ") || "deny"}`, {
+        hint: "Perintah ini tidak dijalankan dalam profil keamanan saat ini. Pecah menjadi langkah yang lebih aman, atau pemilik dapat menaikkan securityProfile di devbridge.config.json.",
+      });
+    }
+    if (decision === "ask" || mode === "ask") {
+      const suffix = reasons.length ? ` (${reasons.join("; ")})` : "";
+      await this.awaitApproval(tool, `${detail}${suffix}`, timeoutMs);
+    }
+  }
+
   /** Periksa policy; untuk "ask" tunggu keputusan UI (default 45 dtk). Melempar ToolError bila ditolak/timeout. */
   async check(tool: string, detail: string, timeoutMs = 45_000): Promise<void> {
-    if (this.killSwitch && MUTATING.has(tool)) {
-      throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: semua mutasi agent ditolak.", { hint: "Matikan kill switch di UI bila ingin melanjutkan." });
-    }
+    this.assertKillSwitch(tool);
     const mode = this.get(tool);
     if (mode === "allow") return;
     if (mode === "deny") throw new ToolError("APPROVAL_DENIED", `Tool ${tool} dinonaktifkan oleh policy.`);
-    // ask
-    const id = randomUUID();
-    const approved = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        resolve(false);
-        this.bus.emitEvent({ type: "approval.resolved", id, decision: "timeout" });
-      }, timeoutMs);
-      this.pending.set(id, { id, tool, detail, requestedAt: new Date().toISOString(), resolve, timer });
-      this.bus.emitEvent({ type: "approval.requested", id, tool, detail });
-    });
-    if (!approved) {
-      throw new ToolError("APPROVAL_TIMEOUT", `Aksi ${tool} tidak disetujui tepat waktu / ditolak pengguna.`, {
-        hint: "Jelaskan alasannya ke pengguna; setelah disetujui di UI, coba lagi.",
-      });
-    }
+    await this.awaitApproval(tool, detail, timeoutMs);
   }
 }

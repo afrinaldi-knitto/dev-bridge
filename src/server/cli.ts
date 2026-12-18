@@ -7,6 +7,7 @@ import { loadOrCreateToken, maskToken, rotateToken } from "./auth/token.js";
 import { loadOrCreateOAuthSecretSync } from "./auth/oauth.js";
 import { startDevBridge } from "./index.js";
 import { cloudflaredVersion, INSTALL_HINT } from "./tunnel/cloudflaredLocator.js";
+import { freshEnv } from "./core/commandEnv.js";
 
 const program = new Command();
 program.name("devbridge").description("MCP workbench lokal + Cloudflare Tunnel untuk Claude.").version("0.1.0");
@@ -116,7 +117,7 @@ program
   .description("Cek prasyarat: node, git, cloudflared, ripgrep")
   .action(async () => {
     const chk = (cmd: string, args: string[]) =>
-      new Promise<string>((resolve) => execFile(cmd, args, { timeout: 10_000 }, (err, stdout) => resolve(err ? "✗ tidak ditemukan" : `✓ ${stdout.trim().split("\n")[0]}`)));
+      new Promise<string>((resolve) => execFile(cmd, args, { timeout: 10_000, windowsHide: true, env: freshEnv() }, (err, stdout) => resolve(err ? "✗ tidak ditemukan" : `✓ ${stdout.trim().split("\n")[0]}`)));
     console.log(`node        : ${process.version} ${Number(process.version.slice(1).split(".")[0]) >= 20 ? "✓" : "✗ butuh >= 20"}`);
     console.log(`git         : ${await chk("git", ["--version"])}`);
     const cf = await cloudflaredVersion();
@@ -129,7 +130,7 @@ function openBrowser(url: string) {
     process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] :
     process.platform === "darwin" ? ["open", [url]] :
     ["xdg-open", [url]];
-  execFile(cmd, args, () => {});
+  execFile(cmd, args, { windowsHide: true }, () => {});
 }
 
 program.parseAsync(process.argv).catch((e) => {
