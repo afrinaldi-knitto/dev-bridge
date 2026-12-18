@@ -112,7 +112,7 @@ Biarkan terminal tetap terbuka. Berhenti kapan saja:
 - Tombol **⏻ Berhenti** di UI (mematikan tunnel + task + server), atau
 - `Ctrl+C` di terminal (tekanan kedua memaksa keluar bila buntu).
 
-> Port sudah dipakai? Jalankan dengan `--port 7788`, atau hentikan instance lama lebih dulu.
+> Port sudah dipakai? Jalankan dengan `--port 7788`, atau hentikan instance lama lebih dulu (lihat [Troubleshooting](#9-troubleshooting) bila terminalnya sudah tertutup).
 
 ---
 
@@ -222,7 +222,7 @@ Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
 - `env` per task — env tambahan proses anak; nilai `"vault:NAMA"` diambil dari vault lokal server (`~/.devbridge/vault.json`, dikelola lewat panel/API Vault) sehingga secret tidak pernah masuk prompt/output model.
 - `securityProfile` — `safe` | `dev` (default) | `full`: klasifikasi risiko `run_command`/`run_shell`/`run_task`. Baca read-only langsung jalan; pola risky (hapus/install/push/redirect tulis) menunggu approval; pola berbahaya (`rm -rf`, `curl | sh`, `push --force`) ditolak di safe/dev; pola katastrofik dan membaca rahasia (`.env`, kunci) selalu ditolak.
 - `verify` — profil deterministik untuk tool `verify_project` (`quick`/`full`/`smoke`). Langkah boleh `{task}` atau `{cmd,args}`. Detail SOP: [docs/SOP.md](docs/SOP.md), rules project di `AGENTS.md`, skills di `.devbridge/skills/<nama>/SKILL.md`.
-- Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`) dan dimuat ulang otomatis (live-reload, termasuk policy/verify/profil).
+- Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`). Task, `limits`, `verify`, dan `denylist` dimuat ulang otomatis (live-reload); `securityProfile`/`policy` dari file hanya dibaca saat startup (perubahan dari panel UI tetap langsung berlaku), dan agent tidak bisa menulis file config ini secara langsung.
 
 ### Global: `~/.devbridge/`
 
@@ -270,6 +270,7 @@ DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|
 - Di Windows, perintah dicari lewat `PATH` registry terbaru + PATHEXT (`npm`/`npx` jalan tanpa shell) — tool yang baru di-install langsung terlihat tanpa restart manual.
 - Secret untuk task disimpan di **vault lokal** `~/.devbridge/vault.json` (0600, di luar project) dan hanya dirujuk sebagai `vault:NAMA` — nilai tidak pernah dikirim ke model chat, output tool, atau UI (API hanya mengekspos daftar nama kunci).
 - Setiap sesi tugas yang ditutup `end_task` meninggalkan **handoff** server-side (`.devbridge/handoff.json`) yang bisa dibaca sesi chat berikutnya lewat `get_handoff`, dan edit agent memicu **auto-verify** server-side agar status sehat/rusak project selalu terlihat tanpa bergantung ingatan model.
+- File rahasia di `~/.devbridge/` ditulis dengan mode `0600`, dan agent tidak bisa menulis `devbridge.config.json` secara langsung — aturan keamanan tidak bisa diubah agent dari dalam sesi.
 - Semua aksi tercatat di Activity Log; checkpoint tersedia untuk rollback.
 
 Rincian model ancaman: [docs/security.md](docs/security.md).
@@ -280,7 +281,7 @@ Rincian model ancaman: [docs/security.md](docs/security.md).
 
 | Gejala | Penyebab / solusi |
 |---|---|
-| `EADDRINUSE` | Port dipakai instance lain. Pakai `--port 7788` atau hentikan yang lama (tombol ⏻ Berhenti). |
+| `EADDRINUSE` | Port dipakai instance lain. Pakai `--port 7788` atau hentikan yang lama (tombol ⏻ Berhenti; bila terminalnya sudah tertutup, lihat [Port 7777 masih dipakai](#port-7777-masih-dipakai-padahal-terminal-sudah-ditutup)). |
 | `unauthorized_local` | Buka UI dari URL berisi `?k=…` yang dicetak CLI, atau kirim header `x-devbridge-key`. |
 | URL Quick Tunnel berubah | Normal. Buat ulang connector dengan URL baru, atau pakai Named Tunnel. |
 | `cloudflared` tidak ditemukan | Pasang cloudflared lalu ulangi `doctor`. |
@@ -292,6 +293,18 @@ Rincian model ancaman: [docs/security.md](docs/security.md).
 | UI terlihat lama setelah build | Hard refresh browser (Ctrl+F5). Perubahan UI statis tidak butuh restart server. |
 | Perubahan server tidak aktif | Restart DevBridge setelah `npm run build`. |
 
+### Port 7777 masih dipakai padahal terminal sudah ditutup
+
+Server yang dijalankan dari terminal yang sudah ditutup (atau relaunch dari UI) tetap hidup di background dan memegang port. Dari PowerShell mana pun, tanpa perlu tahu terminal asalnya:
+
+```powershell
+Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'node.exe' -and $_.CommandLine -match 'devbridge') -or $_.Name -eq 'cloudflared.exe' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F }
+# verifikasi (tanpa output = port bebas):
+Get-NetTCPConnection -LocalPort 7777 -State Listen
+```
+
+Aman dijalankan kapan pun — bila tidak ada prosesnya, tidak terjadi apa-apa.
+
 ---
 
 ## 10. Pengembangan
@@ -299,7 +312,7 @@ Rincian model ancaman: [docs/security.md](docs/security.md).
 ```powershell
 npm run build       # tsc server -> dist/
 npm run typecheck
-npm test            # vitest (94 test)
+npm test            # vitest (seluruh suite)
 ```
 
 Struktur: `src/server/{config,core,mcp,http,auth,tunnel,util}`, UI statis di `public/`, fixture di `test/fixtures/ts-sample`, contoh di `examples/`, dokumen di `docs/`.

@@ -40,6 +40,23 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   app.disable("x-powered-by");
   app.set("trust proxy", "loopback"); // hanya proxy lokal (cloudflared) yang dipercaya meneruskan X-Forwarded-*
 
+  // CORS hanya untuk rute publik (/mcp, /oauth, /.well-known) yang diamankan bearer/PKCE tanpa cookie,
+  // sehingga ACAO:* aman. Validator "Add custom connector" di claude.ai memanggil dari browser:
+  // tanpa preflight OPTIONS yang sukses + WWW-Authenticate yang di-expose, hasilnya "No response from this URL".
+  // Rute UI /api/* sengaja TIDAK diberi CORS.
+  app.use((req, res, next) => {
+    if (!/^\/(mcp(\/|$)|oauth\/|\.well-known\/)/.test(req.path)) return next();
+    res.set({
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
+      "Access-Control-Expose-Headers": "WWW-Authenticate, Mcp-Session-Id",
+      "Access-Control-Max-Age": "600",
+    });
+    if (req.method === "OPTIONS") return res.status(204).end();
+    next();
+  });
+
   // /mcp dipasang PALING PERTAMA dengan bearer auth-nya sendiri (boleh lewat tunnel).
   mountMcp(app, ctx);
   // OAuth discovery/authorize/token juga harus bisa dijangkau klien cloud (Gemini)
@@ -189,6 +206,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   app.post("/api/oauth/clients/:id/approve", ah(async (req, res) => res.json({ approved: ctx.oauth.approveClient(req.params.id!) })));
   app.post("/api/oauth/pending/:id", ah(async (req, res) => {
     const p = ctx.oauth.decidePending(req.params.id!, req.body?.decision === "approve");
+    if (p) ctx.bus.emitEvent({ type: "approval.resolved", id: p.id, decision: p.status });
     res.json({ decided: !!p, status: p?.status ?? "expired" });
   }));
 

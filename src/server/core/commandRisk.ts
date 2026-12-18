@@ -17,7 +17,9 @@
  * Profil keamanan (config `securityProfile`):
  * - "safe": paling ketat — shell multipihak (pipeline/redirect) naik kelas ke risky.
  * - "dev" (default): safe=allow, risky=ask, deny=tolak.
- * - "full": risky=allow; pola berbahaya tetap ask, katastrofik tetap deny.
+ * - "full": risky=allow (test/build/dev/install/git/curl GET-POST-PUT langsung jalan);
+ *          destruktif sah (rm -r, force push, publish, HTTP DELETE) = ask; kategori Trivy
+ *          (secrets/RCE/misconfig/exfil) dan katastrofik = deny di SEMUA profil.
  */
 
 export type CommandRisk = "safe" | "risky" | "deny";
@@ -40,22 +42,59 @@ const ALWAYS_DENY: { re: RegExp; why: string }[] = [
   { re: /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|--recursive\b[^|;&]*--force|--force\b[^|;&]*--recursive)\s+(\/|\/\s|~(\s|$)|[a-z]:\\(\s|$)|["']?\*)/i, why: "rm -rf ke root/home/drive" },
   { re: /:\(\)\s*\{\s*:\|:&\s*\}/, why: "fork bomb" },
   { re: /\breg\s+(add|delete)\b[^|;&]*HKLM/i, why: "mengubah registry mesin (HKLM)" },
+
+  // ---- Kategori ala Trivy: secrets / vulnerabilities (RCE) / misconfig / exfiltrasi ----
+  // Berlaku di SEMUA profil (juga full): agent tidak pernah boleh menjalankannya.
+
+  // Secrets: dump environment & kredensial
+  { re: /(^|[\s;&|(])printenv\b/i, why: "dump environment (printenv)" },
+  { re: /(^|[;&|\n(])\s*(env|set)\s*($|[|>;&\n])/i, why: "dump seluruh environment (env/set)" },
+  { re: /\b(get-childitem|gci|dir|ls)\s+(-path\s+)?env:|\[Environment\]::GetEnvironmentVariables/i, why: "dump environment (PowerShell)" },
+  { re: /\b(cmdkey|vaultcmd|mimikatz|procdump|lazagne)\b|\breg(\.exe)?\s+save\b|\bsecurity\s+find-(generic|internet)-password\b|\bsecret-tool\b/i, why: "akses/dump kredensial sistem" },
+  { re: /\b(chrome|edge|firefox|brave)\b[^|;&]*\b(login data|cookies|logins\.json|key4\.db)\b/i, why: "kredensial/cookie browser" },
+  { re: /\bgit\s+(credential\b|config\s+[^|;&]*--(global|system)\b)/i, why: "git credential / config global" },
+
+  // Vulnerabilities: eksekusi kode jarak jauh / download-and-run / supply chain langsung
+  { re: /\b(iex|invoke-expression)\b|\bFromBase64String\b|\s-(enc|encodedcommand|ec)\s+[A-Za-z0-9+/=]{8,}/i, why: "PowerShell iex / payload ter-encode" },
+  { re: /\b(certutil|bitsadmin|mshta|regsvr32|rundll32)\b/i, why: "LOLBin pengunduh/eksekutor (certutil/mshta/dll)" },
+  { re: /\b(curl|wget|iwr|invoke-webrequest|invoke-restmethod|irm)\b[^|;&]*(-o|--output|-outfile)\s+\S*\.(exe|msi|bat|cmd|ps1|sh|dll|scr|vbs|jar)\b/i, why: "mengunduh file eksekusi" },
+  { re: /\b(npm|pnpm|yarn|bun|pip3?|uv)\s+(install|i|add)\b[^|;&]*(https?:\/\/|git\+|github:|gitlab:|bitbucket:|\.tgz\b|\.whl\b)/i, why: "install paket dari URL/git/tarball langsung" },
+  { re: /\b(npx|pnpm\s+dlx|yarn\s+dlx|bunx)\b[^|;&]*(https?:\/\/|git\+|github:)/i, why: "menjalankan paket dari URL/git" },
+  { re: /(^|[\s;&|(])(sudo|runas|doas)\b|-Verb\s+RunAs/i, why: "eskalasi hak (sudo/runas)" },
+
+  // Misconfig: melonggarkan keamanan host / infrastruktur
+  { re: /\bchmod\b[^|;&]*\b777\b|\bicacls\b[^|;&]*\/grant|\btakeown\b/i, why: "melonggarkan izin file (chmod 777/icacls/takeown)" },
+  { re: /\b(Set|Add)-MpPreference\b|\bDisable-WindowsDefender\w*|\bnetsh\s+(adv)?firewall\b|\b(Set|New)-NetFirewall\w*|\bufw\b|\biptables\b|\bsetenforce\b/i, why: "mengubah Defender/firewall/SELinux" },
+  { re: /\bSet-ExecutionPolicy\b|\bbcdedit\b|\bschtasks(\.exe)?\s+\/create\b|\bcrontab\b|\bNew-Service\b|\bsc(\.exe)?\s+(config|create|delete|stop)\b|\bnet\s+(user|localgroup|stop)\b/i, why: "mengubah layanan/akun/persistensi sistem" },
+  { re: /\breg(\.exe)?\s+(add|delete|import)\b/i, why: "mengubah registry" },
+  { re: /\bdocker\s+(run|create)\b[^|;&]*(--privileged|--pid=host|--net(work)?=host|docker\.sock|\s-v\s+(\/|[a-z]:\\?)(:|\s))/i, why: "container privileged / mount root" },
+  { re: /\bterraform\s+(apply|destroy)\b|\bkubectl\s+(delete|apply|exec|cp)\b/i, why: "mengubah infrastruktur (terraform/kubectl)" },
+
+  // Exfiltrasi: kirim data/file lokal keluar
+  { re: /(^|[\s;&|(])(scp|sftp|ftp|nc|ncat|netcat|telnet|socat|rclone)\b/i, why: "transfer data keluar (scp/ftp/nc/rclone)" },
+  { re: /\b(curl|wget|iwr|invoke-webrequest|invoke-restmethod|irm)\b[^|;&]*(\s(-T|--upload-file|-InFile)\b|\s(-d|--data(-binary|-raw|-urlencode)?|-F|--form)\s+["']?[^\s"']*@)/i, why: "upload isi file lokal ke luar" },
+  { re: /\b(pastebin\.com|gist\.github\.com|transfer\.sh|webhook\.site|requestbin|ngrok\.io|file\.io|0x0\.st|discord(app)?\.com\/api\/webhooks|hooks\.slack\.com)/i, why: "tujuan exfiltrasi umum (pastebin/webhook)" },
 ];
 
-// Pola berbahaya: deny di safe/dev, ask di full. (Diuji pada teks utuh.)
-const DANGEROUS: { re: RegExp; why: string }[] = [
-  { re: /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(sh|bash|zsh|powershell|pwsh|cmd)/i, why: "mengunduh lalu menjalankan skrip (curl | sh)" },
-  { re: /\brm\s+-[a-z]*r/i, why: "rm rekursif" },
-  { re: /\b(rmdir|rd)\s+\/s\b/i, why: "hapus direktori rekursif (/s)" },
-  { re: /\bdel\s+\/[sq]\b/i, why: "hapus paksa (del /s /q)" },
-  { re: /\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s--force-with-lease\b)/i, why: "git push --force" },
-  { re: /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s)/i, why: "git reset/clean/checkout yang membuang perubahan" },
-  { re: /\bgit\s+stash\s+(drop|clear)\b/i, why: "membuang stash" },
-  { re: /\bnpm\s+publish\b|\bpnpm\s+publish\b|\byarn\s+npm\s+publish\b/i, why: "publish paket" },
-  { re: /\bdocker\s+(rmi|system\s+prune|volume\s+rm)\b/i, why: "docker prune/rm" },
-  { re: /\bshutdown\b|\breboot\b|\bhalt\b/i, why: "mematikan/restart mesin" },
-  { re: /\bPowerShell\b[^|;&]*(-EncodedCommand|FromBase64String|DownloadString|DownloadFile|IEX\b|\bInvoke-Expression\b)/i, why: "PowerShell dengan payload terenkripsi/remote" },
-  { re: /\b(curl|wget|Invoke-WebRequest|iwr)\b[^|;&]*\s(-X|--request)\s+(POST|PUT|PATCH|DELETE)/i, why: "HTTP mutasi ke luar (POST/PUT/DELETE)" },
+// Pola berbahaya: di profil safe/dev SEMUA ditolak. Di profil full, tiap pola punya keputusan sendiri:
+//   "deny"  = tetap ditolak mutlak
+//   "ask"   = destruktif tapi sah di alur dev (bersihkan dist, force push, publish) -> klik Setujui di UI
+//   "allow" = dibolehkan penuh (mis. POST/PUT/PATCH ke luar; DELETE tetap ask)
+// (Diuji pada teks utuh.)
+const DANGEROUS: { re: RegExp; why: string; full: RiskDecision }[] = [
+  { re: /\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(sh|bash|zsh|powershell|pwsh|cmd)/i, why: "mengunduh lalu menjalankan skrip (curl | sh)", full: "deny" },
+  { re: /\brm\s+-[a-z]*r/i, why: "rm rekursif", full: "ask" },
+  { re: /\b(rmdir|rd)\s+\/s\b/i, why: "hapus direktori rekursif (/s)", full: "ask" },
+  { re: /\bdel\s+\/[sq]\b/i, why: "hapus paksa (del /s /q)", full: "ask" },
+  { re: /\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s--force-with-lease\b)/i, why: "git push --force", full: "ask" },
+  { re: /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|checkout\s+--\s)/i, why: "git reset/clean/checkout yang membuang perubahan", full: "ask" },
+  { re: /\bgit\s+stash\s+(drop|clear)\b/i, why: "membuang stash", full: "ask" },
+  { re: /\bnpm\s+publish\b|\bpnpm\s+publish\b|\byarn\s+npm\s+publish\b/i, why: "publish paket", full: "ask" },
+  { re: /\bdocker\s+(rmi|system\s+prune|volume\s+rm)\b/i, why: "docker prune/rm", full: "ask" },
+  { re: /\bshutdown\b|\breboot\b|\bhalt\b/i, why: "mematikan/restart mesin", full: "deny" },
+  { re: /\bPowerShell\b[^|;&]*(-EncodedCommand|FromBase64String|DownloadString|DownloadFile|IEX\b|\bInvoke-Expression\b)/i, why: "PowerShell dengan payload terenkripsi/remote", full: "deny" },
+  { re: /\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^|;&]*\s(-X|--request|-Method)\s+DELETE\b/i, why: "HTTP DELETE ke luar", full: "ask" },
+  { re: /\b(curl|wget|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^|;&]*\s(-X|--request|-Method)\s+(POST|PUT|PATCH)\b/i, why: "HTTP POST/PUT/PATCH ke luar", full: "allow" },
 ];
 
 // Path rahasia sebagai token argumen segmen mana pun -> deny (selaras denylist).
@@ -68,6 +107,11 @@ const SECRET_TOKEN_RES: RegExp[] = [
   /\.git\/(config|credentials)$/,
   /\.aws\/credentials$/,
   /(^|\/)\.devbridge(\/|$)/,
+  /(^|\/)\.(npmrc|netrc|pypirc|git-credentials)$/,
+  /(^|\/)\.(kube|gnupg|azure|gcloud)(\/|$)/,
+  /\.aws\/config$/,
+  /\.docker\/config\.json$/,
+  /\.(p12|pfx|ppk|jks|keystore)$/,
 ];
 
 // Pola risky per-segmen: mutasi/hapus/install/publish/eksekusi kode arbitrer.
@@ -233,12 +277,12 @@ export function classifyCommandRisk(text: string, profile: SecurityProfile = "de
     }
   }
 
-  for (const { re, why } of DANGEROUS) {
-    if (re.test(t)) {
-      return profile === "full"
-        ? { risk: "risky", decision: "ask", reasons: [`pola berbahaya (perlu approval): ${why}`] }
-        : { risk: "deny", decision: "deny", reasons: [`pola berbahaya ditolak: ${why}`] };
-    }
+  for (const { re, why, full } of DANGEROUS) {
+    if (!re.test(t)) continue;
+    if (profile !== "full") return { risk: "deny", decision: "deny", reasons: [`pola berbahaya ditolak: ${why}`] };
+    if (full === "allow") continue;
+    if (full === "ask") return { risk: "risky", decision: "ask", reasons: [`pola destruktif (perlu approval): ${why}`] };
+    return { risk: "deny", decision: "deny", reasons: [`pola berbahaya ditolak: ${why}`] };
   }
 
   let overall: CommandRisk = "safe";

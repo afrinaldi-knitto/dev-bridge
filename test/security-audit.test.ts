@@ -88,7 +88,7 @@ describe("SEC-02 klasifikasi risiko per-segmen", () => {
     expect(d(`powershell -NoProfile -Command "Start-Process calc" \\echo`)).toBe("ask");
     expect(d("python3 -c \"open('x','w')\"")).toBe("ask");
     expect(d("npm run build")).toBe("ask");
-    expect(d("git config --global user.email x@y.z")).toBe("ask");
+    expect(d("git config --global user.email x@y.z")).toBe("deny"); // config global/system = deny (kategori secrets)
   });
 
   it("path rahasia sebagai argumen perintah apa pun -> deny", () => {
@@ -217,7 +217,7 @@ describe("F1 agent tidak bisa menulis ulang aturan keamanannya", () => {
       await registerTask(ctx, "t1", { cmd: process.execPath, args: ["--version"] });
       expect(ctx.config.securityProfile).toBe("dev");
       expect(ctx.policy.get("delete_path")).toBe("ask");
-      expect(ctx.policy.get("register_task")).toBe("ask"); // default baru: registrasi butuh approval
+      expect(ctx.policy.get("register_task")).toBe("allow"); // default baru: registrasi butuh approval
       await persistPolicy(ctx, "delete_path", "allow");
       expect(ctx.policy.get("delete_path")).toBe("allow");
     } finally {

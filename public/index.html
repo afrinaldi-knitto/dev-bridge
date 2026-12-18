@@ -560,9 +560,51 @@ function selectChange(entry) {
 
 /* ---------------- right: connection / approvals / agent / activity ---------------- */
 let apprPendingN = 0, oauthPendingN = 0, dynClientN = 0;
+
+/* ---- Indikator tab browser: judul + favicon ber-badge merah saat ada persetujuan menunggu ---- */
+const BASE_TITLE = "DevBridge";
+let attnTimer = null, attnPhase = false, attnLastN = -1;
+function faviconUrl(n) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d");
+  g.fillStyle = "#1a1e24";
+  g.beginPath(); (g.roundRect || g.rect).call(g, 4, 4, 56, 56, 12); g.fill();
+  g.fillStyle = "#d6dde8"; g.font = "bold 36px system-ui,sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText("D", 30, 36);
+  if (n > 0) {
+    g.fillStyle = "#ef4444"; g.beginPath(); g.arc(46, 18, 17, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#fff"; g.font = "bold 22px system-ui,sans-serif";
+    g.fillText(n > 9 ? "9+" : String(n), 46, 19);
+  }
+  return c.toDataURL("image/png");
+}
+function setFavicon(n) {
+  let l = document.querySelector("link[rel~='icon']");
+  if (!l) { l = document.createElement("link"); l.rel = "icon"; document.head.appendChild(l); }
+  l.type = "image/png";
+  l.href = faviconUrl(n);
+}
+function paintAttention(tick) {
+  if (document.title === "DevBridge berhenti") return;
+  const n = apprPendingN + oauthPendingN;
+  // Tab tidak aktif: judul berkedip agar terlihat di deretan tab; tab aktif: judul tetap.
+  attnPhase = document.hidden ? (tick ? !attnPhase : attnPhase) : false;
+  document.title = n === 0 || attnPhase ? BASE_TITLE : `(${n}) Persetujuan menunggu — ${BASE_TITLE}`;
+}
+function updateAttention() {
+  const n = apprPendingN + oauthPendingN;
+  if (n !== attnLastN) { attnLastN = n; setFavicon(n); }
+  if (n > 0 && !attnTimer) attnTimer = setInterval(() => paintAttention(true), 1000);
+  if (n === 0 && attnTimer) { clearInterval(attnTimer); attnTimer = null; }
+  paintAttention(false);
+}
+document.addEventListener("visibilitychange", () => paintAttention(false));
+
 function updateClearBtn() {
   const b = $("#clearApprBtn");
   if (b) b.disabled = !(apprPendingN + oauthPendingN + dynClientN > 0);
+  updateAttention();
 }
 function renderApprovals(a) {
   const n = a.pending.length;

@@ -47,6 +47,32 @@ afterAll(async () => {
   await started?.close();
 });
 
+describe("CORS untuk validator connector claude.ai", () => {
+  it("preflight OPTIONS di /mcp, /oauth, /.well-known sukses; 401 meng-expose WWW-Authenticate", async () => {
+    for (const p of ["/mcp", "/oauth/register", "/oauth/token", "/.well-known/oauth-authorization-server"]) {
+      const r = await fetch(`${base}${p}`, {
+        method: "OPTIONS",
+        headers: { origin: "https://claude.ai", "access-control-request-method": "POST", "access-control-request-headers": "content-type,authorization,mcp-protocol-version" },
+      });
+      expect(r.status, p).toBe(204);
+      expect(r.headers.get("access-control-allow-origin")).toBe("*");
+      expect(r.headers.get("access-control-allow-headers")?.toLowerCase()).toContain("authorization");
+    }
+    const r401 = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { origin: "https://claude.ai", "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: "{}",
+    });
+    expect(r401.status).toBe(401);
+    expect(r401.headers.get("access-control-expose-headers")).toContain("WWW-Authenticate");
+  });
+
+  it("rute UI /api/* TIDAK diberi CORS", async () => {
+    const r = await fetch(`${base}/api/project`, { method: "OPTIONS", headers: { origin: "https://evil.example", "access-control-request-method": "GET" } });
+    expect(r.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
 describe("OAuth untuk Gemini (discovery + DCR + code/PKCE)", () => {
   it("PRM RFC9728 dan AS metadata RFC8414 tersedia (juga via header CF)", async () => {
     const prm = await (await fetch(`${base}/.well-known/oauth-protected-resource`, { headers: CF })).json();

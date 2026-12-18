@@ -151,6 +151,7 @@ export function mountOAuth(app: Express, ctx: Ctx, launchKey?: string) {
         return res.redirect(302, url);
       }
       const p = oauth.createAuthorizeRequest(params);
+      ctx.bus.emitEvent({ type: "approval.requested", id: p.id, tool: "oauth", detail: `Koneksi MCP baru: ${p.clientId}` });
       return res.status(200).type("html").send(`<!doctype html>
 <html lang="id"><head><meta charset="utf-8"><title>DevBridge — Persetujuan OAuth</title>
 <style>body{font-family:system-ui;background:#121418;color:#d6dde8;display:flex;justify-content:center;padding:48px 16px}main{max-width:520px;background:#1a1e24;border:1px solid #2a2f38;border-radius:10px;padding:24px}code{word-break:break-all}</style></head>
