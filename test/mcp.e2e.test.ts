@@ -182,7 +182,7 @@ describe("MCP e2e", () => {
     // 1. Agent mendaftarkan task sendiri lewat tool khusus.
     const reg = toolData(await rpc("tools/call", {
       name: "register_task",
-      arguments: { name: "halo2", cmd: process.execPath, args: ["-e", "console.log('halo2')"], timeout_ms: 30000, description: "task uji dari agent" },
+      arguments: { name: "halo2", cmd: process.execPath, args: ["--version"], timeout_ms: 30000, description: "task uji dari agent" },
     }));
     expect(reg.error).toBeUndefined();
     expect(reg.tasks).toContain("halo2");
@@ -190,7 +190,7 @@ describe("MCP e2e", () => {
 
     const ran = toolData(await rpc("tools/call", { name: "run_task", arguments: { task: "halo2", wait_seconds: 10 } }));
     expect(ran.status).toBe("done");
-    expect(ran.output).toContain("halo2");
+    expect(ran.output).toMatch(/v\d+\.\d+\.\d+/);
 
     // Tertulis nyata di devbridge.config.json root project.
     const cfgPath = path.join(workRoot, "devbridge.config.json");
@@ -246,10 +246,11 @@ describe("MCP e2e", () => {
   });
 
   it("eksekusi langsung tanpa allowlist: run_command & run_shell jalan sekarang juga", async () => {
-    const direct = toolData(await rpc("tools/call", { name: "run_command", arguments: { cmd: process.execPath, args: ["-e", "console.log('eksekusi-langsung')"], wait_seconds: 15 } }));
+    // `node --version` adalah pola aman (node -e kini masuk klasifikasi risky -> approval).
+    const direct = toolData(await rpc("tools/call", { name: "run_command", arguments: { cmd: process.execPath, args: ["--version"], wait_seconds: 15 } }));
     expect(direct.error).toBeUndefined();
     expect(direct.status).toBe("done");
-    expect(direct.output).toContain("eksekusi-langsung");
+    expect(direct.output).toMatch(/v\d+\.\d+\.\d+/);
 
     const shell = toolData(await rpc("tools/call", { name: "run_shell", arguments: { command: "echo shell-langsung", wait_seconds: 15 } }));
     expect(shell.error).toBeUndefined();

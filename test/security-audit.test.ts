@@ -1,0 +1,160 @@
+// Regression test permanen untuk temuan docs/AUDIT_REPORT.md (SEC-01 s.d. SEC-07).
+// Setiap assertion di sini memastikan celah tersebut DITOLAK/diblokir.
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
+import { classifyCommandRisk } from "../src/server/core/commandRisk.js";
+import { isDenied, isWriteDenied } from "../src/server/core/pathGuard.js";
+import { DEFAULT_DENYLIST, defaultProjectConfig } from "../src/server/config/defaults.js";
+import { loadProjectConfig } from "../src/server/config/loadConfig.js";
+import { redactSecrets } from "../src/server/util/redact.js";
+import { createContext } from "../src/server/context.js";
+import { TaskRunner } from "../src/server/core/taskRunner.js";
+import { VaultStore } from "../src/server/core/vault.js";
+import { EventBus } from "../src/server/util/eventBus.js";
+
+const prevUser = process.env.USERPROFILE;
+const prevHome = process.env.HOME;
+let fakeHome = "";
+beforeAll(async () => {
+  fakeHome = await mkdtemp(path.join(tmpdir(), "devbridge-sec-home-"));
+  process.env.USERPROFILE = fakeHome;
+  process.env.HOME = fakeHome;
+});
+afterAll(async () => {
+  process.env.USERPROFILE = prevUser;
+  process.env.HOME = prevHome;
+  await rm(fakeHome, { recursive: true, force: true });
+});
+
+describe("SEC-01 oauth client_credentials hanya untuk client statis", () => {
+  it("client dinamis hasil DCR ditolak (401); client statis pemilik tetap bisa", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-oauth-"));
+    const started: StartedDevBridge = await startDevBridge({ root, port: 0, tunnel: "off", withWatcher: false });
+    const base = `http://127.0.0.1:${started.port}`;
+    try {
+      const reg = await fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://example.invalid/cb"] }) });
+      expect(reg.status).toBe(201);
+      const c = (await reg.json()) as any;
+      const basic = Buffer.from(`${c.client_id}:${c.client_secret}`).toString("base64");
+      const tok = await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${basic}` }, body: "grant_type=client_credentials" });
+      expect(tok.status).toBe(401);
+      // Setelah pemilik MEMPERCAYAI client ini di UI lokal, client_credentials-nya boleh.
+      expect(started.ctx.oauth.approveClient(c.client_id)).toBe(true);
+      const tok2 = await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${basic}` }, body: "grant_type=client_credentials" });
+      expect(tok2.status).toBe(200);
+      expect(typeof ((await tok2.json()) as any).access_token).toBe("string");
+
+      // Kontrol: client statis pemilik mesin tetap diterima.
+      const sBasic = Buffer.from(`${started.ctx.oauth.staticClientId}:${started.ctx.oauth.staticSecret}`).toString("base64");
+      const stok = await fetch(`${base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${sBasic}` }, body: "grant_type=client_credentials" });
+      expect(stok.status).toBe(200);
+      const stj = (await stok.json()) as any;
+      expect(typeof stj.access_token).toBe("string");
+    } finally {
+      await started.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SEC-02 klasifikasi risiko per-segmen", () => {
+  const d = (cmd: string, hint?: string) => classifyCommandRisk(cmd, "dev", hint).decision;
+
+  it("eksekusi kode arbitrer, chaining, dan trik token akhir menjadi ask (bukan allow)", () => {
+    expect(d(`node -e "require('fs').rmSync('data',{recursive:true,force:true})"`, "node")).toBe("ask");
+    expect(d(`echo ok & powershell -NoProfile -Command "Remove-Item -Recurse -Force data"`)).toBe("ask");
+    expect(d(`powershell -NoProfile -Command "Start-Process calc" \\echo`)).toBe("ask");
+    expect(d("python3 -c \"open('x','w')\"")).toBe("ask");
+    expect(d("npm run build")).toBe("ask");
+    expect(d("git config --global user.email x@y.z")).toBe("ask");
+  });
+
+  it("path rahasia sebagai argumen perintah apa pun -> deny", () => {
+    expect(d("rg -n . .env")).toBe("deny");
+    expect(d("type .env")).toBe("deny");
+    expect(d("cat config/.env.local")).toBe("deny");
+    expect(d("del x.txt")).toBe("ask");
+  });
+
+  it("kontrol read-only tetap allow", () => {
+    expect(d("git status --porcelain")).toBe("allow");
+    expect(d("echo ok && git status")).toBe("allow");
+    expect(d("node --version", process.execPath)).toBe("allow");
+  });
+});
+
+describe("SEC-03 denylist case-insensitive di Windows", () => {
+  it("isDenied/isWriteDenied memperlakukan .ENV dan .GIT sama", () => {
+    expect(isDenied(".env", DEFAULT_DENYLIST)).toBe(true);
+    expect(isWriteDenied(".git/hooks/x")).toBe(true);
+    if (process.platform === "win32") {
+      expect(isDenied(".ENV", DEFAULT_DENYLIST)).toBe(true);
+      expect(isWriteDenied(".GIT/hooks/x")).toBe(true);
+      expect(isWriteDenied("NODE_MODULES/x.js")).toBe(true);
+    }
+  });
+});
+
+describe("SEC-04 config rusak fail-closed saat startup", () => {
+  it("JSON rusak melempar error; config valid tetap terbaca", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-cfg-"));
+    try {
+      await writeFile(path.join(root, "devbridge.config.json"), '{"policy":{"run_shell":"deny"},}', "utf8");
+      await expect(loadProjectConfig(root)).rejects.toThrow(/tidak valid/);
+      await writeFile(path.join(root, "devbridge.config.json"), '{"policy":{"run_shell":"deny"}}', "utf8");
+      const valid = await loadProjectConfig(root);
+      expect(valid.policy.run_shell).toBe("deny");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SEC-05 redaksi format token umum", () => {
+  it("Google API key, GitHub token, dan pola lama teredaksi", () => {
+    const key = "AIza" + "Sy" + "DUMMY".repeat(6) + "123";
+    expect(redactSecrets(`key ${key}`).includes(key)).toBe(false);
+    expect(redactSecrets(`key ${key}`)).toContain("[REDACTED]");
+    expect(redactSecrets("token ghp_1234567890abcdefghij")).not.toContain("ghp_1234567890abcdefghij");
+    expect(redactSecrets("Bearer abc.def.ghi")).toContain("[REDACTED]");
+  });
+});
+
+describe("SEC-06 autoVerify tidak menjalankan langkah risky secara otomatis", () => {
+  it("profil safe + verify node -e -> diblokir, file pwned tidak dibuat", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-av-"));
+    try {
+      const cfg = defaultProjectConfig();
+      cfg.securityProfile = "safe";
+      cfg.verify = { quick: [{ cmd: process.execPath, args: ["-e", "require('fs').writeFileSync('pwned.txt','1')"] }] };
+      const ctx = createContext({ root, config: cfg, token: "sec-token-sec-token", port: 0 });
+      await ctx.files.write("a.txt", "memicu auto-verify\n");
+      await ctx.autoVerify.whenIdle(20_000);
+      expect(await stat(path.join(root, "pwned.txt")).then(() => true, () => false)).toBe(false);
+      expect(ctx.autoVerify.status).toBe("failed"); // configured, tetapi langkah diblokir risiko
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SEC-07 nilai vault tidak bocor lewat output task", () => {
+  it("secret yang dicetak proses anak teredaksi literal", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-vault-"));
+    try {
+      const store = new VaultStore(path.join(root, "vault.json"));
+      const secret = "nilai-rahasia-" + "tidak-berpola-123";
+      store.set("DEMO_KEY", secret);
+      const runner = new TaskRunner(root, {}, new EventBus(), 1_048_576, (spec) => store.resolveEnv(spec));
+      const r: any = await runner.runAdHoc({ cmd: process.execPath, args: ["-e", "console.log(process.env.X)"], env: { X: "vault:DEMO_KEY" } }, 20);
+      expect(r.status).toBe("done");
+      expect(String(r.output)).not.toContain(secret);
+      expect(String(r.output)).toContain("[REDACTED_VAULT]");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});

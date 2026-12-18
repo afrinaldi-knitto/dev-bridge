@@ -175,14 +175,19 @@ describe("OAuth untuk Gemini (discovery + DCR + code/PKCE)", () => {
     expect((await mcpWith(ref.access_token)).status).toBe(200);
   });
 
-  it("authorize dari localhost langsung redirect (dengan code), client statis + secret salah ditolak", async () => {
+  it("authorize dari localhost TANPA sesi UI menunggu approval; DENGAN sesi launch-key langsung redirect, client statis + secret salah ditolak", async () => {
     const secret = started.ctx.oauth.staticSecret;
     const clientId = started.ctx.oauth.staticClientId;
     const { verifier, challenge } = pkce();
     const authUrl = `${base}/oauth/authorize?response_type=code&client_id=${clientId}` +
       `&redirect_uri=${encodeURIComponent("https://oauth-redirect.googleusercontent.com/r/devbridge-static")}` +
       `&state=st&code_challenge=${challenge}&code_challenge_method=S256`;
-    const r = await fetch(authUrl, { redirect: "manual" });
+    // Tanpa cookie/header sesi pemilik mesin: JANGAN auto-approve (anti CSRF dari web berbahaya).
+    const noSession = await fetch(authUrl, { redirect: "manual" });
+    expect(noSession.status).toBe(200);
+    expect(await noSession.text()).toContain("menunggu persetujuan");
+    // Dengan sesi UI lokal (cookie devbridge_session dari ?k=...): auto-approve.
+    const r = await fetch(authUrl, { redirect: "manual", headers: { cookie: `devbridge_session=${launchKey}` } });
     expect(r.status).toBe(302);
     const code = new URL(r.headers.get("location")!).searchParams.get("code")!;
     expect(code).toBeTruthy();
