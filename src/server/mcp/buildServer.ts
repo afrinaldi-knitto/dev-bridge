@@ -813,7 +813,7 @@ export function buildServer(ctx: Ctx): McpServer {
       name: z.string().min(1).max(64),
       cmd: z.string().min(1),
       args: z.array(z.string()).optional(),
-      args_schema: z.record(z.enum(["string"])).optional(),
+      args_schema: z.record(z.string(), z.enum(["string"])).optional(),
       timeout_ms: z.number().int().positive().optional(),
       parser: z.enum(["tsc", "none"]).optional(),
       description: z.string().optional(),
@@ -840,7 +840,7 @@ export function buildServer(ctx: Ctx): McpServer {
   reg(server, "run_task", {
     title: "Jalankan task",
     description: "Jalankan task allowlist (mis. typecheck/test/build). Menunggu hingga wait_seconds (maks 60, dikurangi waktu approval bila ada); bila belum selesai mengembalikan status=running + job_id untuk di-poll lewat get_task_output. Respons hemat token: output hanya 8000 char terakhir (outputBytes=totalnya) + diagnostics terstruktur penuh. Perintah ad-hoc sekali pakai gunakan run_command/run_shell (tetap tunduk klasifikasi risiko server); run_task untuk perintah bernama yang dipakai berulang. Task yang sama dengan argumen berbeda selalu menjadi job baru. Bila task yang dibutuhkan belum terdaftar, daftarkan sendiri dengan register_task lalu jalankan.",
-    inputSchema: { task: z.string(), args: z.record(z.string()).optional(), wait_seconds: z.number().min(0).max(60).optional() },
+    inputSchema: { task: z.string(), args: z.record(z.string(), z.string()).optional(), wait_seconds: z.number().min(0).max(60).optional() },
     annotations: { readOnlyHint: false, destructiveHint: false },
   }, async (a: any) => {
     const t0 = Date.now();
@@ -851,11 +851,16 @@ export function buildServer(ctx: Ctx): McpServer {
       const def = ctx.config.tasks[a.task];
       if (!def) throw new ToolError("TASK_NOT_ALLOWED", `task '${a.task}' tidak ada di allowlist`, { hint: `Task tersedia: ${ctx.tasks.listTasks().map((t) => t.name).join(", ")}` });
       if (def.policy === "deny") throw new ToolError("APPROVAL_DENIED", `task ${a.task} dinonaktifkan oleh policy (deny)`);
-      // Klasifikasi risiko atas perintah task itu sendiri: pola berbahaya ditolak
-      // walau task terdaftar; pola risky/fallback policy ask menunggu approval sekali.
+      // Klasifikasi risiko atas perintah task itu sendiri: pola DENY tetap ditolak walau
+      // task terdaftar. Pola risky pada task terdaftar TIDAK meminta approval ulang per run —
+      // definisi task-nya sudah melewati gerbang registrasi (register_task default ask /
+      // config pemilik); approval tambahan tersedia lewat policy per-task "ask" di bawah.
       const risk = classifyCommandRisk(`${def.cmd} ${[...def.args, ...Object.values(a.args ?? {})].join(" ")}`, ctx.config.securityProfile ?? "dev", def.cmd);
-      await ctx.policy.checkWithRisk("run_task", `run_task ${a.task}`, risk.decision, risk.reasons);
-      if (def.policy === "ask" && risk.decision !== "ask") await ctx.policy.askApproval(`run_task:${a.task}`, `Jalankan ${def.cmd} ${[...def.args].join(" ")}`);
+      await ctx.policy.check("run_task", `run_task ${a.task}`);
+      if (risk.decision === "deny") {
+        throw new ToolError("APPROVAL_DENIED", `Perintah task ditolak karena pola berbahaya: ${risk.reasons.join("; ")}`, { hint: "Task terdaftar tetap tidak boleh menjalankan pola berbahaya. Ubah definisi task lewat register_task." });
+      }
+      if (def.policy === "ask") await ctx.policy.askApproval(`run_task:${a.task}`, `Jalankan ${def.cmd} ${[...def.args].join(" ")}`);
       const elapsedSec = (Date.now() - t0) / 1000;
       const requestedWait = a.wait_seconds ?? 55;
       const adjustedWait = requestedWait <= 0 ? 0 : Math.max(5, requestedWait - elapsedSec);
@@ -875,7 +880,7 @@ export function buildServer(ctx: Ctx): McpServer {
     inputSchema: {
       cmd: z.string().min(1).max(500),
       args: z.array(z.string()).max(200).optional(),
-      env: z.record(z.string()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
       wait_seconds: z.number().min(0).max(60).optional(),
       timeout_ms: z.number().int().min(1000).max(86400000).optional(),
     },
@@ -887,7 +892,7 @@ export function buildServer(ctx: Ctx): McpServer {
     description: "Eksekusi satu baris perintah SHELL penuh (pipeline |, redirect >, &&, env var) langsung sekarang juga tanpa registrasi — JANGAN minta nama task ke pengguna. Shell sistem: cmd.exe di Windows, /bin/sh di POSIX; cwd=root project. Menunggu maks 60 dtk lalu background (poll get_task_output, batalkan dengan cancel_task). Tunduk kill switch UI DAN klasifikasi risiko server: pola baca read-only langsung jalan; hapus/install/publish/redirect tulis menunggu approval pemilik di UI; pola berbahaya (rm -rf, format, curl|sh, push --force, membaca .env/kunci) ditolak sesuai securityProfile project. Bila tidak butuh fitur shell, utamakan run_command (argv).",
     inputSchema: {
       command: z.string().min(1).max(8000),
-      env: z.record(z.string()).optional(),
+      env: z.record(z.string(), z.string()).optional(),
       wait_seconds: z.number().min(0).max(60).optional(),
       timeout_ms: z.number().int().min(1000).max(86400000).optional(),
     },
