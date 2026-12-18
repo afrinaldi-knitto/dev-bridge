@@ -235,9 +235,22 @@ export class OAuthService {
       return false;
     }
     if (GOOGLE_REDIRECT_HOSTS.has(url.hostname)) return url.protocol === "https:";
-    if (url.hostname === "localhost" || url.hostname === "127.0.0.1") return true;
+    const isLoopback = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]";
     const c = this.findClient(clientId);
-    return !!c && c.redirectUris.includes(redirectUri);
+    if (!c) return false;
+    if (isLoopback(url.hostname)) {
+      // Loopback: wajib terdaftar untuk client ini; port boleh berbeda (RFC 8252),
+      // protokol + pathname harus sama persis.
+      return c.redirectUris.some((r) => {
+        try {
+          const u = new URL(r);
+          return u.protocol === url.protocol && isLoopback(u.hostname) && u.pathname === url.pathname;
+        } catch {
+          return false;
+        }
+      });
+    }
+    return c.redirectUris.includes(redirectUri);
   }
 
   // ---------- authorize (pending approval) ----------
@@ -250,6 +263,7 @@ export class OAuthService {
     response_type?: string;
     client_id?: string;
     redirect_uri?: string;
+    code_challenge?: string;
     code_challenge_method?: string;
   }): void {
     if (!this.enabled) throw new OAuthError("server_error", 503, "OAuth dinonaktifkan (DEVBRIDGE_OAUTH_DISABLED).");
@@ -262,6 +276,9 @@ export class OAuthService {
     }
     if (params.code_challenge_method && params.code_challenge_method !== "S256") {
       throw new OAuthError("invalid_request", 400, "code_challenge_method harus S256.");
+    }
+    if (!params.code_challenge) {
+      throw new OAuthError("invalid_request", 400, "PKCE wajib: code_challenge (S256) tidak boleh kosong.");
     }
   }
 

@@ -22,10 +22,14 @@ export function isLocalHostHeader(hostHeader: string | undefined): boolean {
  * Pelindung rute lokal (semua kecuali /mcp):
  * - Tolak request yang datang lewat tunnel (header CF-*) -> 404, UI tidak terekspos internet.
  * - Wajib Host 127.0.0.1/localhost (anti DNS-rebinding).
- * - Bila Origin ada, harus origin lokal yang sama (anti CSRF dari web lain).
+ * - Bila Origin ada, harus PERSIS origin server ini (hostname+port) — halaman di
+ *   port localhost lain tidak bisa memakai cookie sesi (SameSite=Strict tetap
+ *   terkirim antar-port localhost, jadi pencocokan hostname saja tidak cukup).
+ * - Method pengubah state wajib Sec-Fetch-Site same-origin/none bila header itu ada.
  * - Launch key: ?k=<key> ditukar menjadi cookie HttpOnly SameSite=Strict.
  */
-export function localOnly(opts: { port: number; launchKey?: string }): RequestHandler {
+export function localOnly(opts: { port: number | (() => number); launchKey?: string }): RequestHandler {
+  const currentPort = () => (typeof opts.port === "function" ? opts.port() : opts.port);
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.path.startsWith("/mcp")) return next();
     // Request via Cloudflare Tunnel selalu membawa CF-*; jangan pernah layani UI/API darinya.
@@ -33,11 +37,19 @@ export function localOnly(opts: { port: number; launchKey?: string }): RequestHa
     if (!isLocalHostHeader(req.get("host"))) return res.status(404).json({ error: "not_found" });
     const origin = req.get("origin");
     if (origin) {
+      const port = currentPort();
+      const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
+      if (port === 80) { allowedHosts.add("127.0.0.1"); allowedHosts.add("localhost"); }
       try {
-        const o = new URL(origin);
-        if (!(o.hostname === "127.0.0.1" || o.hostname === "localhost" || o.hostname === "::1")) return res.status(403).json({ error: "forbidden_origin" });
+        if (!allowedHosts.has(new URL(origin).host)) return res.status(403).json({ error: "forbidden_origin" });
       } catch {
         return res.status(403).json({ error: "forbidden_origin" });
+      }
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
+      const site = req.get("sec-fetch-site");
+      if (site && site !== "same-origin" && site !== "none") {
+        return res.status(403).json({ error: "forbidden_site" });
       }
     }
     if (opts.launchKey) {

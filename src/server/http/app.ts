@@ -46,7 +46,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   // lewat tunnel; rute UI/API lain tetap diblokir localOnly di bawah.
   mountOAuth(app, ctx, opts.launchKey);
 
-  app.use(localOnly({ port: ctx.port, launchKey: opts.launchKey }));
+  app.use(localOnly({ port: () => ctx.port, launchKey: opts.launchKey }));
   app.use(express.json({ limit: "4mb" }));
 
   const recordUi = (tool: string, ok: boolean, started: number, error?: string) =>

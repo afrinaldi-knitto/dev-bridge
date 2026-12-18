@@ -14,6 +14,21 @@ import { createContext, persistPolicy, registerTask } from "../src/server/contex
 import { FileService } from "../src/server/core/fileService.js";
 import { CheckpointStore } from "../src/server/core/checkpoint.js";
 import { runVerifyLevel } from "../src/server/core/verify.js";
+import { OAuthService } from "../src/server/auth/oauth.js";
+import http from "node:http";
+
+function rawRequest(port: number, method: string, pathReq: string, headers: Record<string, string>, body?: string): Promise<{ status: number; text: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: pathReq, method, headers }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += d));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, text }));
+    });
+    req.on("error", reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
 import { TaskRunner } from "../src/server/core/taskRunner.js";
 import { VaultStore } from "../src/server/core/vault.js";
 import { EventBus } from "../src/server/util/eventBus.js";
@@ -208,5 +223,39 @@ describe("F1 agent tidak bisa menulis ulang aturan keamanannya", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("F5 UI lokal: origin persis + sec-fetch + redirect loopback + PKCE", () => {
+  it("Origin port lain 403, same-origin lolos; Sec-Fetch-Site cross-site pada POST 403", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f5-"));
+    const started: StartedDevBridge = await startDevBridge({ root, port: 0, tunnel: "off", withWatcher: false });
+    const key = started.launchKey;
+    try {
+      const crossPort = await rawRequest(started.port, "GET", "/api/project", { "x-devbridge-key": key, origin: "http://127.0.0.1:3000" });
+      expect(crossPort.status).toBe(403);
+      const sameOrigin = await rawRequest(started.port, "GET", "/api/project", { "x-devbridge-key": key, origin: `http://127.0.0.1:${started.port}` });
+      expect(sameOrigin.status).toBe(200);
+      const crossSite = await rawRequest(started.port, "POST", "/api/killswitch", { "x-devbridge-key": key, "content-type": "application/json", "sec-fetch-site": "cross-site" }, JSON.stringify({ on: false }));
+      expect(crossSite.status).toBe(403);
+      const sameSite = await rawRequest(started.port, "POST", "/api/killswitch", { "x-devbridge-key": key, "content-type": "application/json", "sec-fetch-site": "same-origin" }, JSON.stringify({ on: false }));
+      expect(sameSite.status).toBe(200);
+    } finally {
+      await started.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("redirect loopback harus terdaftar (port boleh beda); PKCE wajib", () => {
+    const svc = new OAuthService({ enabled: true, staticClientId: "devbridge", staticSecret: "s".repeat(32) });
+    const reg = svc.registerClient({ redirect_uris: ["http://127.0.0.1:9999/cb"] });
+    expect(svc.isAllowedRedirect(reg.client_id, "http://127.0.0.1:8888/cb")).toBe(true);
+    expect(svc.isAllowedRedirect(reg.client_id, "http://localhost:9999/cb")).toBe(true);
+    expect(svc.isAllowedRedirect(reg.client_id, "http://127.0.0.1:9999/lainnya")).toBe(false);
+    expect(svc.isAllowedRedirect("devbridge", "http://127.0.0.1:9999/cb")).toBe(false);
+    expect(() => svc.validateAuthorizeParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:9999/cb" }))
+      .toThrow(expect.objectContaining({ error: "invalid_request" }));
+    expect(() => svc.validateAuthorizeParams({ response_type: "code", client_id: reg.client_id, redirect_uri: "http://127.0.0.1:9999/cb", code_challenge: "abc", code_challenge_method: "S256" }))
+      .not.toThrow();
   });
 });
