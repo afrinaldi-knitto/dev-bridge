@@ -14,7 +14,7 @@ program.name("devbridge").description("MCP workbench lokal + Cloudflare Tunnel u
 program
   .command("start")
   .description("Mulai server (MCP + UI lokal) untuk sebuah root project")
-  .requiredOption("--root <path>", "Folder project yang diekspos")
+  .option("--root <path>", "Folder project yang diekspos (bila kosong: folder saat ini, lalu pilih dari layar Hubungkan)")
   .option("--port <number>", "Port lokal (bind 127.0.0.1)", "7777")
   .option("--tunnel <mode>", "quick | named | off", "off")
   .option("--name <name>", "Nama named tunnel", "devbridge")
@@ -22,7 +22,8 @@ program
   .option("--launch-key <key>", "Kunci UI yang sudah ditentukan (dipakai saat restart dari UI)")
   .option("--open", "Buka UI di browser")
   .action(async (o: any) => {
-    const root = path.resolve(o.root);
+    const rootGiven = typeof o.root === "string" && o.root.trim().length > 0;
+    const root = path.resolve(rootGiven ? o.root : process.cwd());
     try {
       const st = await stat(root);
       if (!st.isDirectory()) throw new Error(`root bukan direktori: ${root}`);
@@ -36,19 +37,20 @@ program
       console.error("[devbridge] --tunnel harus quick|named|off");
       process.exit(1);
     }
-    const started = await startDevBridge({ root, port, tunnel, tunnelName: o.name, hostname: o.hostname, launchKey: o.launchKey });
+    const started = await startDevBridge({ root, port, tunnel, tunnelName: o.name, hostname: o.hostname, launchKey: o.launchKey, withWatcher: rootGiven ? undefined : false });
     const token = started.ctx.token;
     const uiUrl = `http://127.0.0.1:${started.port}/?k=${started.launchKey}`;
     console.log("\nDevBridge siap.");
-    console.log(`  Root        : ${root}`);
-    console.log(`  UI (lokal)  : ${uiUrl}`);
+    console.log(`  Root        : ${root}${rootGiven ? "" : "   (sementara: pilih folder project di layar Hubungkan)"}`);
+    console.log(`  UI (lokal)  : ${uiUrl}${rootGiven ? "" : "&connect=1"}`);
     console.log(`  MCP (lokal) : http://127.0.0.1:${started.port}/mcp`);
     console.log(`  Token MCP   : ${token}   (mask: ${maskToken(token)})`);
     console.log("  Di Claude: Customize -> Connectors -> Add custom connector, URL = <url-publik>/mcp, header Authorization: Bearer <token>.");
     console.log("  Di Gemini: Settings -> Connected Apps -> Add a custom app, URL = <url-publik>/mcp (Client ID/Secret boleh kosong = DCR otomatis; setujui di panel OAuth UI lokal). Kredensial manual: devbridge oauth.");
     console.log("  Bila header Authorization ditolak, pakai secret-path: <url-publik>/mcp/<token> tanpa header.\n");
     if (tunnel !== "off") console.log(`  Tunnel '${tunnel}' starting… pantau URL publik di UI (panel Connection).\n`);
-    if (o.open) openBrowser(uiUrl);
+    // Tanpa --root: langsung buka layar Hubungkan agar folder project bisa dipilih dari UI.
+    if (o.open || !rootGiven) openBrowser(uiUrl + (rootGiven ? "" : "&connect=1"));
     // Shutdown guarded: Ctrl+C berulang TIDAK lagi mencetak "berhenti…" tanpa henti.
     // Tekanan kedua = keluar paksa; buntu >5 dtk juga dipaksa. Tombol Berhenti di UI
     // memanggil fungsi yang sama lewat ctx.onShutdownRequest.

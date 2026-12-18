@@ -18,6 +18,7 @@ Jalankan berurutan. Jangan bertanya ke user kecuali langkahnya ditandai **[MANUS
 4. `npm run build` → harus exit 0
 5. `node bin/devbridge.js doctor` → node/git/cloudflared harus `✓` (rg opsional)
 6. `node bin/devbridge.js start --root <FOLDER-PROJECT> --port 7777 --tunnel quick --open`
+   (atau tanpa `--root`: layar Hubungkan akan terbuka untuk memilih foldernya)
 7. Baca output: ada baris `UI (lokal) : http://127.0.0.1:7777/?k=…`, `MCP (lokal) : …/mcp`, dan `Token MCP : …`
 8. **[MANUSIA]** buka URL UI itu di browser, lalu sambungkan Claude/Gemini (bagian [Menghubungkan chat](#3-menghubungkan-chat-ke-project))
 9. Verifikasi: tombol **Test** di kartu Koneksi, atau `npx @modelcontextprotocol/inspector`
@@ -79,11 +80,17 @@ Bila `cloudflared` `✗`, pasang dulu lalu ulangi. Bila `npm run build` gagal, *
 node bin/devbridge.js start --root C:\path\ke\project --port 7777 --tunnel quick --open
 ```
 
+Atau tanpa `--root` — server memakai folder saat ini sementara, membuka layar **Hubungkan** di browser, dan kamu memilih folder project dari sana (folder picker native → Terapkan & mulai ulang):
+
+```powershell
+node bin/devbridge.js start --port 7777 --tunnel quick
+```
+
 Opsi penting:
 
 | Opsi | Arti |
 |---|---|
-| `--root <path>` | Folder project yang diekspos (wajib) |
+| `--root <path>` | Folder project yang diekspos (opsional; default folder saat ini, bisa diganti dari UI) |
 | `--port <n>` | Port lokal, default `7777` |
 | `--tunnel quick` | URL publik acak (`trycloudflare.com`), berubah tiap start |
 | `--tunnel named` | URL tetap; butuh `--name` + `--hostname` (bagian [Named Tunnel](#7-named-tunnel-url-tetap)) |
