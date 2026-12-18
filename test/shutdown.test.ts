@@ -70,4 +70,10 @@ describe("tombol Berhenti + shutdown anti-hang", () => {
     expect(Date.now() - t0).toBeLessThan(4000);
     ac.abort();
   });
+
+  it("close() kedua langsung selesai (idempoten, tidak hang)", async () => {
+    const t0 = Date.now();
+    await started.close();
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
 });

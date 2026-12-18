@@ -63,13 +63,17 @@ program
       }
       shuttingDown = true;
       console.log("\n[devbridge] berhenti… (tunnel & task dimatikan)");
+      // JANGAN unref: timer ini jaminan terakhir proses selalu keluar walau close() macet.
       const force = setTimeout(() => {
         console.log("[devbridge] tidak merespons dalam 5 dtk, memaksa berhenti…");
         process.exit(1);
       }, 5000);
-      force.unref?.();
       try {
         await started.close();
+      } catch (e) {
+        // Error di close() TIDAK boleh membatalkan keluar proses — dulu process.exit
+        // terlewati bila close() throw, menyisakan proses hidup memegang port.
+        console.log(`[devbridge] close() error: ${(e as Error)?.message ?? e} — tetap keluar`);
       } finally {
         clearTimeout(force);
       }

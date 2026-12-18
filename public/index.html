@@ -799,11 +799,29 @@ function openConfirm(kind) {
 }
 async function doShutdown() {
   appendTerminal("[system] mematikan tunnel, task, dan server…\n");
-  try { await api("/api/system/shutdown", { method: "POST", body: "{}" }); } catch (e) { /* server menutup koneksi saat shutdown */ }
-  document.title = "DevBridge berhenti";
-  setTimeout(() => {
-    document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;background:#0B0F16;color:#E6EDF3;font-family:Inter,system-ui,sans-serif"><div style="text-align:center"><div style="width:40px;height:40px;border-radius:12px;background:#5B8DEF;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">D</div><h2 style="margin:0 0 6px">DevBridge berhenti</h2><p style="color:#8B98A9">Cloudflare Tunnel dan semua proses sudah dimatikan. Tab ini boleh ditutup.</p></div></div>`;
-  }, 600);
+  const stopScreen = (title, msg) => {
+    document.title = "DevBridge berhenti";
+    document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;background:#0B0F16;color:#E6EDF3;font-family:Inter,system-ui,sans-serif"><div style="text-align:center;max-width:520px;padding:0 20px"><div style="width:40px;height:40px;border-radius:12px;background:#5B8DEF;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">D</div><h2 style="margin:0 0 6px">${esc(title)}</h2><p style="color:#8B98A9">${esc(msg)}</p></div></div>`;
+  };
+  try {
+    await api("/api/system/shutdown", { method: "POST", body: "{}" });
+  } catch (e) {
+    // Sesi kedaluwarsa (mis. tab lama dari server sebelumnya) membuat POST ditolak —
+    // server MASIH berjalan. Jangan pura-pura berhenti.
+    stopScreen("Gagal mematikan server", `Server menolak perintah berhenti (${esc(e?.hint || e?.error || e?.message || "error")}). Kemungkinan sesi UI ini kedaluwarsa setelah restart. Buka kembali URL UI terbaru dari terminal, atau hentikan manual dari terminal tempat DevBridge dijalankan (Ctrl+C).`);
+    return;
+  }
+  // Pastikan server benar-benar berhenti sebelum menyatakan sukses.
+  let stopped = false;
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    try { await fetch("/api/project", { cache: "no-store" }); } catch { stopped = true; break; }
+  }
+  if (stopped) {
+    stopScreen("DevBridge berhenti", "Cloudflare Tunnel dan semua proses sudah dimatikan. Tab ini boleh ditutup.");
+  } else {
+    stopScreen("Server belum berhenti", "Perintah berhenti diterima, tapi server masih merespons setelah 6 detik. Tunggu sebentar lagi, atau hentikan manual dari terminal tempat DevBridge dijalankan (Ctrl+C).");
+  }
 }
 $("#confirmClose").onclick = () => $("#confirmDlg").close();
 $("#confirmExec").onclick = async () => {

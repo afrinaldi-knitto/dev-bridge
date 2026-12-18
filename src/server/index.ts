@@ -39,12 +39,13 @@ export async function startDevBridge(opts: {
   const launchKey = opts.launchKey ?? randomBytes(24).toString("base64url");
   const ctx = createContext({ root, config: projectConfig, token, port });
   const app = createApp(ctx, { launchKey });
-  const server = createServer(app);
+  let server: Server = createServer(app);
   // Retry singkat bila port masih dipegang proses lama (restart dari UI):
   // proses baru diluncurkan sebelum proses lama benar-benar keluar.
   // Listener "error" dilepas di semua jalur agar tidak menumpuk antar percobaan.
   let listenErr: unknown = null;
   for (let attempt = 0; attempt < 25; attempt++) {
+    server = createServer(app); // instance baru tiap percobaan: listener dalaman Node tidak menumpuk
     try {
       await new Promise<void>((resolve, reject) => {
         const onErr = (e: NodeJS.ErrnoException) => {
@@ -87,8 +88,10 @@ export async function startDevBridge(opts: {
   const started: StartedDevBridge = {
     ctx, app, server, port: actualPort, launchKey,
     close: async () => {
-      ctx.tunnel.stop(); // SIGTERM lalu SIGKILL otomatis bila cloudflared membandel
-      ctx.tasks.cancelAll();
+      // Tiap langkah diisolasi: satu kegagalan tidak boleh membatalkan langkah lain
+      // (dan tidak boleh membuat pemanggil melewatkan process.exit).
+      try { ctx.tunnel.stop(); } catch { /* abaikan */ }
+      try { ctx.tasks.cancelAll(); } catch { /* abaikan */ }
       try {
         await Promise.race([
           ctx.watcher?.close() ?? Promise.resolve(),

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import type { EventBus } from "../util/eventBus.js";
 import { freshEnv, resolveCommand } from "../core/commandEnv.js";
 
@@ -40,7 +40,11 @@ export class TunnelManager {
     const old = this.proc;
     this.proc = undefined;
     if (old) {
-      try { old.kill("SIGTERM"); } catch { /* abaikan */ }
+      if (process.platform === "win32" && old.pid) {
+        execFile("taskkill", ["/pid", String(old.pid), "/T", "/F"], { windowsHide: true }, () => {});
+      } else {
+        try { old.kill("SIGTERM"); } catch { /* abaikan */ }
+      }
     }
     this.intentionallyStopped = false;
     if (this.restartTimer) clearTimeout(this.restartTimer);
@@ -138,6 +142,11 @@ export class TunnelManager {
     const proc = this.proc;
     this.proc = undefined;
     if (proc && proc.exitCode === null) {
+      if (process.platform === "win32" && proc.pid) {
+        // SIGTERM di Windows tidak membunuh pohon proses secara andal — taskkill /T /F.
+        execFile("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { windowsHide: true }, () => {});
+        return;
+      }
       try { proc.kill("SIGTERM"); } catch { /* abaikan */ }
       // cloudflared yang tidak mau mati dalam 2 detik dibunuh paksa —
       // tanpa ini proses CLI bisa menggantung menunggu child.
