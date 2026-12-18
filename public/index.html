@@ -50,10 +50,7 @@
   .tab { height:26px; padding:0 14px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--mut); font:inherit; font-size:11px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; white-space:nowrap; }
   .tab:hover:not(.active) { background:#151E2C; }
   .tab.active { background:var(--line); color:var(--text); }
-  .left-tabs { gap:16px; border-bottom:1px solid var(--line); padding-bottom:0; }
-  .left-tabs .tab { height:30px; padding:0 2px; border-radius:0; border-bottom:2px solid transparent; font-size:12px; }
-  .left-tabs .tab:hover:not(.active) { background:transparent; }
-  .left-tabs .tab.active { background:transparent; border-bottom-color:var(--acc); color:var(--text); }
+  .left-title { font-size:12px; font-weight:700; color:var(--text); }
 
   /* ---------- layout ---------- */
   .layout { flex:1; min-height:0; display:grid; grid-template-columns:300px minmax(0,1fr) 300px; grid-template-rows:minmax(0,1fr) 250px; }
@@ -78,25 +75,11 @@
   .chg-row .stats { flex:none; display:flex; gap:4px; font-family:Consolas,monospace; font-size:10px; }
   .stat.add { width:44px; text-align:right; color:#56d47C; } .stat.del { width:36px; text-align:right; color:#F08080; } .stat.bin { width:80px; text-align:right; color:var(--mut); }
   .st-created { color:var(--ok); } .st-modified { color:var(--warn); } .st-deleted { color:var(--bad); }
-  .row-actions { display:flex; gap:6px; flex-wrap:wrap; }
-  .row-actions .btn { flex:1 1 auto; }
-
-  .tree { flex:1; min-height:0; overflow:auto; font-family:Consolas,monospace; font-size:12px; }
-  .tree-children { margin-left:14px; }
-  .tree-node { display:flex; align-items:center; gap:6px; height:22px; padding:0 6px; border-radius:4px; cursor:pointer; white-space:nowrap; overflow:hidden; }
-  .tree-node:hover { background:#151E2C; }
-  .tree-node .tw { flex:none; width:12px; color:var(--faint); }
-  .tree-node.dir { color:var(--acc); }
-  .tree-node .nm { overflow:hidden; text-overflow:ellipsis; }
-  .new-file { display:flex; gap:6px; }
-  .new-file input { flex:1; min-width:0; height:28px; background:#0E1420; border:1px solid var(--line); border-radius:6px; color:var(--text); padding:0 8px; font:11px Consolas,monospace; outline:none; }
-
   /* ---------- center ---------- */
   .center-tabs { padding:8px 16px 0; }
   .path-bar { display:flex; align-items:center; gap:8px; margin:8px 16px; height:28px; padding:0 10px; border:1px solid var(--line); border-radius:6px; background:#0E1420; min-width:0; }
-  #pathInput { flex:1; min-width:0; background:transparent; border:0; color:var(--text); font:11px Consolas,monospace; outline:none; }
+  #pathLabel { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--text); }
   #pathMeta { flex:none; font-size:10px; color:var(--faint); font-family:Consolas,monospace; }
-  #dirtyTxt { flex:none; font-size:10px; color:var(--warn); }
   .diff-pane { flex:1; min-height:0; overflow:auto; background:var(--bg); font:11px/1.6 Consolas,"Cascadia Mono",monospace; padding:0 0 12px; }
   .diff-row { display:flex; min-height:20px; align-items:stretch; }
   .diff-row .n { flex:none; width:28px; padding-right:4px; text-align:right; color:var(--faint); font-size:10px; line-height:20px; user-select:none; }
@@ -107,7 +90,6 @@
   .diff-row.meta { color:var(--faint); }
   .diff-row.ctx .code { color:#B6C2D1; }
   .diff-empty { padding:14px 16px; color:var(--faint); font-size:12px; }
-  .editor { flex:1; min-height:0; display:none; background:#0E1420; color:var(--text); border:0; border-top:1px solid var(--line); padding:12px 16px; font:12.5px/1.55 Consolas,monospace; resize:none; outline:none; }
 
   /* ---------- right ---------- */
   .card { flex:none; background:var(--card); border:1px solid var(--line); border-radius:var(--r); padding:12px 14px; display:flex; flex-direction:column; gap:6px; min-width:0; }
@@ -136,15 +118,15 @@
   .job-line .meta { color:var(--mut); font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #taskOut { flex:1; min-height:0; overflow:auto; margin:0; font:10px/1.6 Consolas,monospace; white-space:pre-wrap; word-break:break-word; color:#B6C2D1; }
   .task-list { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:6px; }
-  .task-cols, .task-row { display:grid; grid-template-columns:8px minmax(0,1fr) 320px 100px 90px 60px 90px; gap:8px; align-items:center; padding:0 12px; }
+  .task-cols, .task-row { display:grid; grid-template-columns:8px minmax(0,1fr) 320px 100px 90px 60px; gap:8px; align-items:center; padding:0 12px; }
   .task-cols { height:14px; color:var(--faint); font-size:9px; text-transform:uppercase; letter-spacing:.06em; flex:none; }
-  .task-row { height:32px; border-radius:6px; background:#0F1522; font-size:11px; }
+  .task-row { height:32px; border-radius:6px; background:#0F1522; font-size:11px; cursor:pointer; }
+  .task-row:hover { filter:brightness(1.12); }
   .task-row.running { background:var(--acc-bg); }
   .task-row .t-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .task-row .t-cmd { color:var(--mut); font-family:Consolas,monospace; font-size:9px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .task-row .t-status { font-size:10px; }
   .task-row .t-dur, .task-row .t-exit { text-align:right; font-family:Consolas,monospace; font-size:10px; color:#C9D1D9; }
-  .task-row .btn { height:22px; padding:0 8px; font-size:9px; border-radius:5px; }
   .task-empty { color:var(--faint); font-size:11px; padding:8px 2px; }
   .st-running { color:var(--acc); } .st-done { color:var(--ok-t); } .st-failed { color:var(--bad-t); } .st-timeout { color:var(--warn); } .st-cancelled { color:var(--mut); }
   #autoScroll { accent-color:var(--acc); }
@@ -154,6 +136,20 @@
   dialog::backdrop { background:rgba(0,0,0,.55); }
   dialog h3 { margin:0 0 8px; font-size:14px; }
   dialog .btn-row { display:flex; gap:8px; flex-wrap:wrap; }
+
+  /* ---------- dialog konfirmasi Kill switch / Berhenti ---------- */
+  .confirm-dlg { width:min(600px,92vw); max-width:none; padding:0; border:0; background:transparent; }
+  .confirm-dlg::backdrop { background:rgba(2,5,10,.72); }
+  .confirm-card { background:#121A29; border:1px solid var(--line); border-radius:14px; padding:28px 32px; }
+  .confirm-head { display:flex; gap:16px; align-items:flex-start; }
+  .confirm-icon { flex:none; width:36px; height:36px; border-radius:10px; background:var(--bad-bg); color:var(--bad-t); font-size:18px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .confirm-head h3 { margin:0; font-size:18px; }
+  .confirm-head p { margin:4px 0 0; font-size:11px; }
+  .confirm-bullets { margin:20px 0 0; padding:0 0 0 18px; color:#C9D1D9; font-size:12px; line-height:1.9; }
+  .confirm-actions { display:flex; gap:10px; margin-top:24px; }
+  .confirm-actions .btn { height:40px; }
+  .confirm-actions #confirmClose { width:120px; }
+  .confirm-actions #confirmExec { width:220px; }
 
   /* ---------- dialog Hubungkan ---------- */
   .connect-dlg { width:auto; max-width:none; padding:0; border:0; background:transparent; color:var(--text); }
@@ -186,7 +182,7 @@
   @media (max-width:1180px) {
     .layout { grid-template-columns:260px minmax(0,1fr); }
     .right-panel { display:none; }
-    .task-cols, .task-row { grid-template-columns:8px minmax(0,1fr) 140px 90px 70px 50px 80px; }
+    .task-cols, .task-row { grid-template-columns:8px minmax(0,1fr) 140px 90px 70px 50px; }
   }
   @media (max-width:820px) {
     .layout { grid-template-columns:minmax(0,1fr); }
@@ -217,44 +213,21 @@
 <main class="layout">
 
   <aside class="left-panel">
-    <div class="tabs left-tabs">
-      <button class="tab" id="ltabExplorer" data-left="explorer">Explorer</button>
-      <button class="tab active" id="ltabChanges" data-left="changes">Perubahan</button>
-    </div>
-
-    <section id="changesView" class="left-view">
-      <div class="chg-summary" id="changeSummary">Memuat…</div>
-      <div id="changesList"></div>
-      <div class="row-actions">
-        <button id="refreshChgBtn" class="btn sm">↻ Segarkan</button>
-        <button id="resetBaseBtn" class="btn sm" title="Mode sesi: jadikan kondisi sekarang baseline baru">Tandai selesai</button>
-      </div>
-    </section>
-
-    <section id="explorerView" class="left-view" hidden>
-      <div class="tree" id="tree"></div>
-      <div class="new-file">
-        <input id="newPath" placeholder="path/baru.txt" />
-        <button id="newFileBtn" class="btn sm">+ File</button>
-      </div>
-    </section>
+    <div class="left-title">Perubahan</div>
+    <div class="chg-summary" id="changeSummary">Memuat…</div>
+    <div id="changesList"></div>
   </aside>
 
   <section class="center-panel">
     <div class="tabs center-tabs">
       <button id="tabDiff" class="tab active">Diff</button>
-      <button id="tabEditor" class="tab">Editor</button>
     </div>
     <div class="path-bar">
-      <input id="pathInput" placeholder="path/file.ts" />
-      <span id="dirtyTxt"></span>
+      <span id="pathLabel">Belum ada file dipilih</span>
       <span class="spacer"></span>
       <span id="pathMeta">HEAD → working</span>
-      <button id="saveBtn" class="btn sm">Simpan (Ctrl+S)</button>
-      <button id="reloadBtn" class="btn sm">Muat ulang</button>
     </div>
     <div id="diffPane" class="diff-pane"><div class="diff-empty">Pilih file pada daftar Perubahan di kiri untuk melihat diff-nya.</div></div>
-    <textarea id="editor" class="editor" spellcheck="false" placeholder="Pilih file di Explorer atau Perubahan…"></textarea>
   </section>
 
   <aside class="right-panel">
@@ -303,7 +276,7 @@
     <section class="card">
       <div class="card-title">Checkpoint</div>
       <div id="checkpoints" class="mono small">Memuat…</div>
-      <button id="cpBtn" class="btn sm">+ Checkpoint sekarang</button>
+      <div class="muted small">Dibuat otomatis saat agent mengubah file.</div>
     </section>
   </aside>
 
@@ -328,7 +301,7 @@
 
     <div class="bottom-view" id="tasksView" hidden>
       <div class="task-cols">
-        <span></span><span>TASK</span><span>PERINTAH</span><span>STATUS</span><span>DURASI</span><span>EXIT</span><span style="text-align:right">AKSI</span>
+        <span></span><span>TASK</span><span>PERINTAH</span><span>STATUS</span><span>DURASI</span><span>EXIT</span>
       </div>
       <div class="task-list" id="taskList">
         <div class="task-empty">Belum ada task pada sesi ini. Task yang dijalankan agent akan muncul di sini.</div>
@@ -337,13 +310,20 @@
   </section>
 </main>
 
-<dialog id="conflictDlg">
-  <h3>Konflik versi</h3>
-  <p>File berubah sejak kamu membukanya (UI/agent lain mengedit).</p>
-  <div class="btn-row">
-    <button id="confReload" class="btn ok">Muat ulang versi terbaru</button>
-    <button id="confKeep" class="btn">Pertahankan milikku (tulis ulang)</button>
-    <button id="confCancel" class="btn">Batal</button>
+<dialog id="confirmDlg" class="confirm-dlg">
+  <div class="confirm-card">
+    <div class="confirm-head">
+      <div class="confirm-icon" id="confirmIcon">!</div>
+      <div>
+        <h3 id="confirmTitle">Konfirmasi</h3>
+        <p id="confirmSub" class="muted"></p>
+      </div>
+    </div>
+    <ul class="confirm-bullets" id="confirmBullets"></ul>
+    <div class="confirm-actions">
+      <button id="confirmClose" class="btn">Tutup</button>
+      <button id="confirmExec" class="btn danger">Lanjutkan</button>
+    </div>
   </div>
 </dialog>
 
@@ -421,9 +401,9 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 
 let project = {}, conn = {};
-let currentPath = "", currentVersion = null, dirty = false, selectedPath = null;
-let viewMode = "diff", leftTab = "changes", bottomTab = "terminal";
-let lastStatus = null, treeLoaded = false;
+let selectedPath = null;
+let bottomTab = "terminal";
+let lastStatus = null;
 let autoScroll = true;
 const jobs = new Map(); // jobId -> {id,name,cmd,status,exitCode,startedAt,endedAt,output}
 let selectedJobId = null;
@@ -481,7 +461,6 @@ async function loadChanges() {
   try {
     const c = await api("/api/changes");
     $("#pathMeta").textContent = c.source === "git" ? "HEAD → working" : "baseline sesi → working";
-    $("#resetBaseBtn").style.display = c.source === "session" ? "" : "none";
     const tot = (arr, k) => arr.reduce((s, e) => s + (e[k] || 0), 0);
     $("#changeSummary").textContent = c.total
       ? `+${tot([...c.created, ...c.modified], "additions")} −${tot([...c.modified, ...c.deleted], "deletions")} · ${c.total} file/folder`
@@ -525,63 +504,7 @@ async function loadChanges() {
   }
 }
 
-/* ---------------- left: explorer ---------------- */
-async function loadTreeDir(path, container) {
-  const t = await api("/api/tree?path=" + encodeURIComponent(path) + "&depth=1");
-  for (const e of t.children || []) {
-    const row = document.createElement("div");
-    row.className = "tree-node " + (e.type === "dir" ? "dir" : "file");
-    const tw = document.createElement("span");
-    tw.className = "tw";
-    tw.textContent = e.type === "dir" ? "▸" : "";
-    const nm = document.createElement("span");
-    nm.className = "nm";
-    nm.textContent = e.name;
-    row.append(tw, nm);
-    container.appendChild(row);
-    if (e.type === "dir") {
-      const kids = document.createElement("div");
-      kids.className = "tree-children";
-      kids.hidden = true;
-      container.appendChild(kids);
-      row.onclick = async () => {
-        kids.hidden = !kids.hidden;
-        tw.textContent = kids.hidden ? "▸" : "▾";
-        if (!kids.hidden && !kids.dataset.loaded) {
-          kids.dataset.loaded = "1";
-          try { await loadTreeDir(e.path, kids); } catch (err) { kids.textContent = "gagal memuat"; }
-        }
-      };
-    } else {
-      row.onclick = () => { openFile(e.path).then(() => setViewMode("editor")).catch(() => {}); };
-    }
-  }
-}
-async function ensureTree() {
-  if (treeLoaded) return;
-  treeLoaded = true;
-  const w = $("#tree");
-  w.textContent = "Memuat…";
-  try { w.textContent = ""; await loadTreeDir("", w); }
-  catch (e) { w.textContent = "Gagal memuat pohon file: " + (e.message || e.error || ""); }
-}
-function setLeftTab(tab) {
-  leftTab = tab;
-  $("#ltabChanges").classList.toggle("active", tab === "changes");
-  $("#ltabExplorer").classList.toggle("active", tab === "explorer");
-  $("#changesView").hidden = tab !== "changes";
-  $("#explorerView").hidden = tab !== "explorer";
-  if (tab === "explorer") ensureTree();
-}
-
-/* ---------------- center: diff & editor ---------------- */
-function setViewMode(m) {
-  viewMode = m;
-  $("#diffPane").style.display = m === "diff" ? "block" : "none";
-  $("#editor").style.display = m === "editor" ? "block" : "none";
-  $("#tabDiff").classList.toggle("active", m === "diff");
-  $("#tabEditor").classList.toggle("active", m === "editor");
-}
+/* ---------------- center: diff ---------------- */
 function diffRow(kind, oldN, newN, code, frag) {
   const row = document.createElement("div");
   row.className = "diff-row " + kind;
@@ -628,39 +551,11 @@ async function loadDiff(p) {
     $("#diffPane").innerHTML = `<div class="diff-empty">Gagal memuat diff: ${esc(JSON.stringify(e))}</div>`;
   }
 }
-async function selectChange(entry) {
+function selectChange(entry) {
   selectedPath = entry.path;
-  $("#pathInput").value = entry.path;
+  $("#pathLabel").textContent = entry.path;
   document.querySelectorAll(".chg-row").forEach((r) => r.classList.toggle("sel", r.dataset.path === entry.path));
-  if (entry.kind !== "deleted" && !entry.isDir) { try { await openFile(entry.path); } catch (e) {} }
-  setViewMode("diff");
   loadDiff(entry.path);
-}
-async function openFile(path) {
-  try {
-    const f = await api("/api/file?path=" + encodeURIComponent(path));
-    currentPath = f.path;
-    currentVersion = f.version;
-    $("#pathInput").value = f.path;
-    $("#editor").value = f.content;
-    dirty = false;
-    $("#dirtyTxt").textContent = "";
-  } catch (e) { alert(JSON.stringify(e)); }
-}
-async function saveFile(force = false) {
-  if (!currentPath) return;
-  try {
-    const body = { path: currentPath, content: $("#editor").value, expectedVersion: force ? undefined : currentVersion };
-    const r = await api("/api/file", { method: "PUT", body: JSON.stringify(body) });
-    currentVersion = r.version;
-    dirty = false;
-    $("#dirtyTxt").textContent = "✓ tersimpan";
-    loadChanges();
-    if (selectedPath === currentPath) loadDiff(currentPath);
-  } catch (e) {
-    if (e.error === "VERSION_CONFLICT") $("#conflictDlg").showModal();
-    else alert(JSON.stringify(e));
-  }
 }
 
 /* ---------------- right: connection / approvals / agent / activity ---------------- */
@@ -697,6 +592,19 @@ async function renderOauthPending() {
       d.querySelectorAll("button")[1].onclick = async () => { await api("/api/oauth/pending/" + p.id, { method: "POST", body: JSON.stringify({ decision: "deny" }) }); refreshSide(); };
       w.appendChild(d);
     }
+    // Client dinamis hasil DCR: client_credentials hanya jalan setelah pemilik memercayainya di sini.
+    try {
+      const cl = await api("/api/oauth/clients");
+      for (const c of (cl.clients || []).filter((x) => x.source === "dynamic")) {
+        const d = document.createElement("div");
+        d.className = "item";
+        d.innerHTML = `<b>Client dinamis</b><div class="mono">client: ${esc(c.clientId)}<br>redirect: ${esc((c.redirectUris || []).join(", "))}<br>status: ${c.approved ? "dipercayai (client_credentials boleh)" : "belum dipercaya"}</div><small>${esc(c.createdAt)}</small>
+          ${c.approved ? "" : '<div class="item-actions"><button class="btn ok sm">Percayai client ini</button></div>'}`;
+        const b = d.querySelector("button");
+        if (b) b.onclick = async () => { if (confirm("Percayai client " + c.clientId + "? Client ini lalu bisa meminta token akses MCP tanpa login browser.")) { await api("/api/oauth/clients/" + encodeURIComponent(c.clientId) + "/approve", { method: "POST", body: "{}" }); refreshSide(); } };
+        w.appendChild(d);
+      }
+    } catch (e) { /* diamkan */ }
   } catch (e) { /* diamkan */ }
 }
 function renderAgentStatus(s) {
@@ -741,14 +649,16 @@ async function renderConnection() {
     const t = conn.tunnel;
     renderTunnel(t);
     $("#conn").innerHTML =
-      `Status: <b>${esc(t.status)}</b> (${esc(t.mode)})<br>Publik: ${esc(t.publicUrl || "-")}<br>MCP: ${esc(t.publicMcpUrl || conn.localMcpUrl)}`;
+      `Status: <b>${esc(t.status)}</b> (${esc(t.mode)})<br>Publik: ${esc(t.publicUrl || "-")}<br>MCP: ${esc(conn.publicMcpUrl || t.urlMcp || conn.localMcpUrl)}`;
     if (conn.oauth) {
       $("#oauthInfo").innerHTML =
         `OAuth: ${conn.oauth.enabled ? "aktif" : "NONAKTIF"}<br>Client ID: <span id="oauthCid">${esc(conn.oauth.clientId)}</span><br>Authorize: ${esc(conn.oauth.authorizationUrl)}<br>Token: ${esc(conn.oauth.tokenUrl)}<br><button id="copyOauthSecretBtn" class="btn sm" style="margin-top:6px">Salin Client Secret</button> <small class="muted">(isi manual di Gemini, atau kosongkan untuk DCR otomatis)</small>`;
       const b = $("#copyOauthSecretBtn");
       if (b) b.onclick = () => navigator.clipboard?.writeText(conn.oauth.clientSecret || "");
     }
-    loadProject(); // branch / kill switch / tasks ikut segar
+    // loadProject TIDAK dipanggil dari sini: refreshSide() berjalan tiap 8 detik dan
+    // /api/project mengeksekusi proses git — itu penyebab blink CMD di Windows.
+    // loadProject cukup dipanggil saat inisialisasi dan saat event SSE killswitch.
   } catch (e) {}
 }
 async function refreshSide() {
@@ -760,18 +670,9 @@ async function refreshSide() {
 }
 
 /* ---------------- bottom: terminal & tasks ---------------- */
-const TASK_LABELS = {
-  studio_run: "Menjalankan pipeline studio",
-  studio_prepare: "Menyiapkan aset studio",
-  studio_draft: "Membuat draft studio",
-  render: "Merender video",
-  render_draft: "Membuat draft video",
-  render_snapshots: "Merender snapshot scene",
-  render_bgm: "Merender musik latar",
-  qc: "Memeriksa kualitas video (QC)",
-  storyboard: "Menyusun storyboard",
-  playblast: "Membuat playblast",
-};
+/* Label generik: nama task dibuat manusiawi oleh humanize di prettyName().
+ * Tidak ada pemetaan khusus domain — berlaku untuk project apa pun. */
+const TASK_LABELS = {};
 function prettyName(raw) {
   const s = String(raw || "Task").trim();
   if (TASK_LABELS[s]) return TASK_LABELS[s];
@@ -840,22 +741,7 @@ function renderTasks() {
        <span class="t-status ${statusClass(j.status)}">${statusLabel(j.status)}</span>
        <span class="t-dur">${fmtDur(dur)}</span>
        <span class="t-exit">${j.exitCode != null ? j.exitCode : "–"}</span>`;
-    const btn = document.createElement("button");
-    btn.className = "btn sm " + (j.status === "running" ? "danger" : "");
-    btn.textContent = j.status === "running" ? "Hentikan" : "Lihat log";
-    btn.onclick = async () => {
-      if (j.status === "running") {
-        try { await api("/api/tasks/jobs/" + encodeURIComponent(j.id) + "/cancel", { method: "POST", body: "{}" }); } catch (e) {}
-      } else {
-        selectedJobId = j.id;
-        setBottomTab("terminal");
-        renderTerminal();
-      }
-    };
-    const wrap = document.createElement("span");
-    wrap.style.textAlign = "right";
-    wrap.appendChild(btn);
-    row.appendChild(wrap);
+    row.onclick = () => { selectedJobId = j.id; setBottomTab("terminal"); renderTerminal(); };
     list.appendChild(row);
   }
 }
@@ -877,56 +763,56 @@ function upsertJob(jobId, patch) {
 }
 
 /* ---------------- main wiring ---------------- */
-$("#editor").addEventListener("input", () => { dirty = true; $("#dirtyTxt").textContent = "● belum disimpan"; });
-$("#saveBtn").onclick = () => saveFile(false);
-$("#reloadBtn").onclick = () => currentPath && openFile(currentPath);
-$("#pathInput").addEventListener("change", async (e) => {
-  const p = e.target.value.trim();
-  if (!p) return;
-  selectedPath = p;
-  try { await openFile(p); setViewMode("editor"); } catch (err) { loadDiff(p); }
-});
-$("#tabDiff").onclick = () => { setViewMode("diff"); if (selectedPath) loadDiff(selectedPath); };
-$("#tabEditor").onclick = () => setViewMode("editor");
-$("#refreshChgBtn").onclick = () => loadChanges();
-$("#resetBaseBtn").onclick = async () => {
-  if (confirm("Tandai kondisi sekarang sebagai baseline baru? Daftar perubahan sesi akan dikosongkan.")) {
-    await api("/api/changes/reset-baseline", { method: "POST", body: "{}" });
-    loadChanges();
+/* ---------------- modal konfirmasi Kill switch / Berhenti ---------------- */
+let confirmAction = null;
+function openConfirm(kind) {
+  const killOn = !$("#killTxt").hidden;
+  if (kind === "kill") {
+    $("#confirmIcon").textContent = "!";
+    $("#confirmTitle").textContent = killOn ? "Matikan Kill switch?" : "Aktifkan Kill switch?";
+    $("#confirmSub").textContent = "Membekukan aksi agent tanpa mematikan DevBridge.";
+    $("#confirmBullets").innerHTML = [
+      "Menolak semua mutasi agent: tulis, hapus, pindah, dan eksekusi perintah.",
+      "Job yang sedang berjalan dibatalkan.",
+      "UI dan tunnel tetap hidup; bisa dimatikan lagi kapan saja.",
+    ].map((t) => `<li>${esc(t)}</li>`).join("");
+    $("#confirmExec").textContent = killOn ? "Matikan kill switch" : "Aktifkan kill switch";
+    $("#confirmExec").className = "btn " + (killOn ? "ok" : "danger");
+    confirmAction = async () => {
+      await api("/api/killswitch", { method: "POST", body: JSON.stringify({ on: !killOn }) });
+      loadProject();
+    };
+  } else {
+    $("#confirmIcon").textContent = "⏻";
+    $("#confirmTitle").textContent = "Hentikan DevBridge?";
+    $("#confirmSub").textContent = "Mematikan seluruh jembatan, tunnel, dan proses server.";
+    $("#confirmBullets").innerHTML = [
+      "Cloudflare Tunnel dimatikan dan semua task dibatalkan.",
+      "Server dan UI berhenti; halaman ini tidak bisa dipakai lagi.",
+      "Tidak bisa dibatalkan dari UI — jalankan ulang dari terminal.",
+    ].map((t) => `<li>${esc(t)}</li>`).join("");
+    $("#confirmExec").textContent = "⏻ Hentikan sekarang";
+    $("#confirmExec").className = "btn danger";
+    confirmAction = doShutdown;
   }
-};
-document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); saveFile(false); }
-});
-$("#newFileBtn").onclick = async () => {
-  const p = $("#newPath").value.trim();
-  if (!p) return;
-  try {
-    await api("/api/file", { method: "PUT", body: JSON.stringify({ path: p, content: "" }) });
-    $("#newPath").value = "";
-    treeLoaded = false;
-    await loadChanges();
-    selectChange({ path: p, kind: "created", isDir: false });
-  } catch (e) { alert(JSON.stringify(e)); }
-};
-$("#cpBtn").onclick = async () => { await api("/api/checkpoints", { method: "POST", body: "{}" }); refreshSide(); };
-$("#killBtn").onclick = async () => {
-  const on = $("#killTxt").hidden;
-  await api("/api/killswitch", { method: "POST", body: JSON.stringify({ on }) });
-  loadProject();
-};
-$("#shutdownBtn").onclick = async () => {
-  if (!confirm("Hentikan DevBridge?\n\nCloudflare Tunnel dimatikan, semua task yang berjalan dibatalkan, dan proses server keluar (terminal ikut berhenti).")) return;
-  const b = $("#shutdownBtn");
-  b.disabled = true;
-  b.textContent = "Menghentikan…";
+  $("#confirmDlg").showModal();
+}
+async function doShutdown() {
   appendTerminal("[system] mematikan tunnel, task, dan server…\n");
   try { await api("/api/system/shutdown", { method: "POST", body: "{}" }); } catch (e) { /* server menutup koneksi saat shutdown */ }
   document.title = "DevBridge berhenti";
   setTimeout(() => {
     document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;background:#0B0F16;color:#E6EDF3;font-family:Inter,system-ui,sans-serif"><div style="text-align:center"><div style="width:40px;height:40px;border-radius:12px;background:#5B8DEF;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">D</div><h2 style="margin:0 0 6px">DevBridge berhenti</h2><p style="color:#8B98A9">Cloudflare Tunnel dan semua proses sudah dimatikan. Tab ini boleh ditutup.</p></div></div>`;
   }, 600);
+}
+$("#confirmClose").onclick = () => $("#confirmDlg").close();
+$("#confirmExec").onclick = async () => {
+  const fn = confirmAction;
+  $("#confirmDlg").close();
+  if (fn) await fn();
 };
+$("#killBtn").onclick = () => openConfirm("kill");
+$("#shutdownBtn").onclick = () => openConfirm("stop");
 $("#copyUrlBtn").onclick = () => navigator.clipboard?.writeText(conn.publicMcpUrl || conn.localMcpUrl || "");
 $("#copyTokBtn").onclick = () => navigator.clipboard?.writeText(conn.token || "");
 $("#testBtn").onclick = async () => {
@@ -937,12 +823,8 @@ $("#testBtn").onclick = async () => {
     out.innerHTML = r.ok ? `<span style="color:var(--ok-t)">✓ ${esc(r.status)} via ${esc(r.via)}</span>` : `<span style="color:var(--bad-t)">✗ ${esc(r.error || r.status)}</span><br>${esc(r.bodyPreview || "")}`;
   } catch (e) { out.textContent = "Gagal: " + JSON.stringify(e); }
 };
-$("#confReload").onclick = async () => { $("#conflictDlg").close(); if (currentPath) openFile(currentPath); };
-$("#confKeep").onclick = async () => { $("#conflictDlg").close(); saveFile(true); };
-$("#confCancel").onclick = () => $("#conflictDlg").close();
 
-$("#ltabChanges").onclick = () => setLeftTab("changes");
-$("#ltabExplorer").onclick = () => setLeftTab("explorer");
+
 $("#btabTerminal").onclick = () => setBottomTab("terminal");
 $("#btabTasks").onclick = () => setBottomTab("tasks");
 $("#autoScroll").addEventListener("change", (e) => { autoScroll = e.target.checked; if (autoScroll) $("#taskOut").scrollTop = $("#taskOut").scrollHeight; });
@@ -1050,7 +932,6 @@ try {
     if (e.type === "file.changed") {
       scheduleChanges();
       if (e.path === selectedPath) loadDiff(e.path);
-      if (e.path === currentPath && dirty) $("#dirtyTxt").textContent = "⚠ berubah dari luar — Ctrl+S akan menampilkan konflik";
     }
     if (e.type === "agent.status") renderAgentStatus(e.status);
     if (e.type === "task.started") {
@@ -1080,7 +961,6 @@ try {
   };
 } catch (e) {}
 
-setViewMode("diff");
 setBottomTab("terminal");
 loadProject();
 loadChanges();
