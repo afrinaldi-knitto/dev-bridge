@@ -42,7 +42,7 @@ export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   read_binary_file: "allow",
   get_file_info: "allow",
   set_agent_status: "allow",
-  register_task: "allow",
+  register_task: "ask",
   unregister_task: "allow",
   run_command: "allow",
   run_shell: "allow",

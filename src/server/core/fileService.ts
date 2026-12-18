@@ -124,8 +124,15 @@ export class FileService {
   private rel(abs: string) {
     return relPosix(this._realRoot ?? this.root, abs);
   }
-  private assertWritable(rel: string) {
+  private assertWritable(rel: string, source: "agent" | "ui" = "agent") {
     if (isWriteDenied(rel)) throw new ToolError("DENIED_PATH", `penulisan ke ${rel} dilarang`);
+    // Config keamanan TIDAK boleh ditulis langsung oleh agent — hanya lewat
+    // register_task/unregister_task (terpisah, default policy ask) atau pemilik via UI/editor.
+    if (source === "agent" && rel.toLowerCase() === "devbridge.config.json") {
+      throw new ToolError("DENIED_PATH", "penulisan devbridge.config.json dilarang untuk agent", {
+        hint: "Gunakan register_task untuk menambah task, atau biarkan pemilik mengubah config di UI/editor. securityProfile/policy tidak bisa diubah agent saat runtime.",
+      });
+    }
   }
   private emit(rel: string, version?: string, source: "agent" | "ui" | "external" = "agent") {
     this.opts.bus.emitEvent({ type: "file.changed", path: rel, version, source });
@@ -191,7 +198,7 @@ export class FileService {
       throw new ToolError("TOO_LARGE", `konten melebihi batas ${this.limits.maxWriteBytes} byte`);
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
-    this.assertWritable(rel);
+    this.assertWritable(rel, source);
     let existing: string | null = null;
     try {
       existing = await readFile(abs, "utf8");
@@ -236,7 +243,7 @@ export class FileService {
     if (!oldStr) throw new ToolError("NO_MATCH", "old_str kosong");
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
-    this.assertWritable(rel);
+    this.assertWritable(rel, source);
     let raw: string;
     try {
       raw = await readFile(abs, "utf8");
@@ -313,7 +320,7 @@ export class FileService {
     const buf = decodeBase64Strict(contentBase64, this.limits.maxBinaryBytes);
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
-    this.assertWritable(rel);
+    this.assertWritable(rel, opts.source ?? "agent");
     let exists = false;
     try {
       await stat(abs);
@@ -415,6 +422,7 @@ export class FileService {
     if (expected && expected !== actual) {
       throw new ToolError("VERSION_CONFLICT", "sha256 hasil upload tidak cocok dengan yang diharapkan", { actualSha256: actual, expectedSha256: expected, receivedBytes: s.receivedBytes, hint: "Chunk mungkin hilang/tertukar. Periksa status upload, abort, lalu upload ulang." });
     }
+    this.assertWritable(s.targetRel, opts.source ?? "agent");
     const checkpointId = await this.maybeCheckpoint(s.targetRel, s.targetAbs);
     await mkdir(path.dirname(s.targetAbs), { recursive: true });
     await rename(s.stagingAbs, s.targetAbs);
@@ -471,7 +479,7 @@ export class FileService {
   async makeDir(userPath: string, source: "agent" | "ui" = "agent") {
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
-    this.assertWritable(rel);
+    this.assertWritable(rel, source);
     await this.maybeCheckpoint(rel, abs);
     await mkdir(abs, { recursive: true });
     this.emit(rel, undefined, source);
@@ -483,8 +491,8 @@ export class FileService {
     const absTo = await this.safe(to);
     const relFrom = this.rel(absFrom);
     const relTo = this.rel(absTo);
-    this.assertWritable(relFrom);
-    this.assertWritable(relTo);
+    this.assertWritable(relFrom, source);
+    this.assertWritable(relTo, source);
     try {
       await stat(absTo);
       throw new ToolError("VERSION_CONFLICT", `tujuan sudah ada: ${relTo}`, { hint: "Pilih nama tujuan lain; menimpa butuh persetujuan eksplisit di UI." });
@@ -511,7 +519,7 @@ export class FileService {
   async deletePath(userPath: string, recursive = false, source: "agent" | "ui" = "agent", permanent = false) {
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
-    this.assertWritable(rel);
+    this.assertWritable(rel, source);
     if (!rel) throw new ToolError("DENIED_PATH", "tidak boleh menghapus root");
     let st;
     try {

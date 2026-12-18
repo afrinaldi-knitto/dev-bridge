@@ -7,10 +7,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
 import { classifyCommandRisk } from "../src/server/core/commandRisk.js";
 import { isDenied, isWriteDenied } from "../src/server/core/pathGuard.js";
-import { DEFAULT_DENYLIST, defaultProjectConfig } from "../src/server/config/defaults.js";
+import { DEFAULT_DENYLIST, DEFAULT_LIMITS, defaultProjectConfig } from "../src/server/config/defaults.js";
 import { loadProjectConfig } from "../src/server/config/loadConfig.js";
 import { redactSecrets } from "../src/server/util/redact.js";
-import { createContext } from "../src/server/context.js";
+import { createContext, persistPolicy, registerTask } from "../src/server/context.js";
+import { FileService } from "../src/server/core/fileService.js";
+import { CheckpointStore } from "../src/server/core/checkpoint.js";
+import { runVerifyLevel } from "../src/server/core/verify.js";
 import { TaskRunner } from "../src/server/core/taskRunner.js";
 import { VaultStore } from "../src/server/core/vault.js";
 import { EventBus } from "../src/server/util/eventBus.js";
@@ -153,6 +156,55 @@ describe("SEC-07 nilai vault tidak bocor lewat output task", () => {
       expect(r.status).toBe("done");
       expect(String(r.output)).not.toContain(secret);
       expect(String(r.output)).toContain("[REDACTED_VAULT]");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("F1 agent tidak bisa menulis ulang aturan keamanannya", () => {
+  it("write agent ke devbridge.config.json DENIED_PATH; UI boleh", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f1-"));
+    try {
+      const files = new FileService(root, { limits: { ...DEFAULT_LIMITS }, denylist: [], checkpoints: new CheckpointStore(root), bus: new EventBus(), autoCheckpoint: false });
+      await expect(files.write("devbridge.config.json", "{}")).rejects.toMatchObject({ code: "DENIED_PATH" });
+      const ok = await files.write("devbridge.config.json", "{}", undefined, false, "ui");
+      expect(ok.path).toBe("devbridge.config.json");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("registerTask tidak mengubah securityProfile/policy runtime; persistPolicy (UI) mengubah", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f1b-"));
+    try {
+      await writeFile(path.join(root, "devbridge.config.json"), JSON.stringify({ securityProfile: "dev", policy: { delete_path: "ask" } }), "utf8");
+      const cfg = await loadProjectConfig(root);
+      const ctx = createContext({ root, config: cfg, token: "sec-token-sec-token", port: 0 });
+      await registerTask(ctx, "t1", { cmd: process.execPath, args: ["--version"] });
+      expect(ctx.config.securityProfile).toBe("dev");
+      expect(ctx.policy.get("delete_path")).toBe("ask");
+      expect(ctx.policy.get("register_task")).toBe("ask"); // default baru: registrasi butuh approval
+      await persistPolicy(ctx, "delete_path", "allow");
+      expect(ctx.policy.get("delete_path")).toBe("allow");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("verify manual: langkah risky tanpa approval -> blocked-risk; dengan approval -> jalan", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f1c-"));
+    try {
+      const cfg = defaultProjectConfig();
+      cfg.verify = { quick: [{ cmd: process.execPath, args: ["-e", "console.log('jalan')"] }] };
+      const runner = new TaskRunner(root, {}, new EventBus());
+      const blocked = await runVerifyLevel({ tasks: runner, config: cfg }, "quick");
+      expect(blocked.ok).toBe(false);
+      expect(blocked.steps[0]!.status).toBe("blocked-risk");
+      let approved = false;
+      const res = await runVerifyLevel({ tasks: runner, config: cfg, askApproval: async () => { approved = true; } }, "quick");
+      expect(approved).toBe(true);
+      expect(res.ok).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

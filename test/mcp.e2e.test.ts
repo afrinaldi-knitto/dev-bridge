@@ -51,7 +51,7 @@ beforeAll(async () => {
     tasks: {
       typecheck: { cmd: process.execPath, args: [tscBin, "--noEmit", "--pretty", "false", "-p", path.join(workRoot, "tsconfig.json")], timeoutMs: 120_000, parser: "tsc" },
     },
-    policy: { run_task: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny" },
+    policy: { run_task: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny", register_task: "allow" },
   }), "utf8");
 
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
@@ -198,23 +198,24 @@ describe("MCP e2e", () => {
     expect(onDisk.tasks.halo2.cmd).toBe(process.execPath);
     expect(onDisk.tasks.typecheck).toBeTruthy();
 
-    // 2. Agent juga boleh mengedit file config itu langsung (write_file) — langsung berlaku.
+    // 2. Agent TIDAK boleh menulis config langsung (F1); edit pemilik via filesystem langsung tetap live-reload.
     const cur = toolData(await rpc("tools/call", { name: "read_file", arguments: { path: "devbridge.config.json" } }));
     const cfg2 = JSON.parse(cur.content);
-    cfg2.tasks.halo3 = { cmd: process.execPath, args: ["-e", "console.log('halo3')"], timeoutMs: 30000 };
+    cfg2.tasks.halo3 = { cmd: process.execPath, args: ["--version"], timeoutMs: 30000 };
     const wrote = toolData(await rpc("tools/call", { name: "write_file", arguments: { path: "devbridge.config.json", content: JSON.stringify(cfg2), expected_version: cur.version } }));
-    expect(wrote.error).toBeUndefined();
+    expect(wrote.error).toBe("DENIED_PATH");
+    await writeFile(cfgPath, JSON.stringify(cfg2), "utf8"); // edit pemilik (di luar jalur agent)
     let listed = toolData(await rpc("tools/call", { name: "list_tasks", arguments: {} }));
     expect(listed.tasks.map((t: any) => t.name)).toContain("halo3");
 
-    // 3. Config rusak dari edit agent tidak mengosongkan allowlist (last-good dipertahankan).
-    await toolData(await rpc("tools/call", { name: "write_file", arguments: { path: "devbridge.config.json", content: "{rusak" } }));
+    // 3. Config rusak dari edit pemilik tidak mengosongkan allowlist (last-good dipertahankan).
+    await writeFile(cfgPath, "{rusak", "utf8");
     listed = toolData(await rpc("tools/call", { name: "list_tasks", arguments: {} }));
     expect(listed.tasks.map((t: any) => t.name)).toContain("typecheck");
     expect(listed.tasks.map((t: any) => t.name)).toContain("halo2");
 
     // 4. Perbaiki config (tulis ulang valid) lalu unregister membersihkan.
-    await toolData(await rpc("tools/call", { name: "write_file", arguments: { path: "devbridge.config.json", content: JSON.stringify(cfg2) } }));
+    await writeFile(cfgPath, JSON.stringify(cfg2), "utf8");
     const un = toolData(await rpc("tools/call", { name: "unregister_task", arguments: { name: "halo2" } }));
     expect(un.removed).toBe(true);
     listed = toolData(await rpc("tools/call", { name: "list_tasks", arguments: {} }));

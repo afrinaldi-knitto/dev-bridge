@@ -19,6 +19,8 @@ export type VerifyLevel = "quick" | "full" | "smoke";
 export interface VerifyDeps {
   tasks: TaskRunner;
   config: ProjectConfig;
+  /** Approval manusia untuk langkah risky pada mode manual (dipanggil maks sekali per run). */
+  askApproval?: (detail: string) => Promise<void>;
 }
 
 export interface VerifyStepResult {
@@ -101,10 +103,20 @@ export interface VerifyOptions {
   mode?: "manual" | "auto";
 }
 
-function riskBlock(deps: VerifyDeps, text: string, hint: string | undefined, mode: "manual" | "auto"): string[] | null {
+/**
+ * Gerbang risiko satu langkah. Deny selalu diblokir. Risky: di mode auto selalu
+ * diblokir; di mode manual diblokir kecuali approval manusia diberikan lewat
+ * deps.askApproval (sekali per run — state.approved menandai persetujuan run ini).
+ */
+async function riskBlock(deps: VerifyDeps, text: string, hint: string | undefined, mode: "manual" | "auto", state: { approved: boolean }): Promise<string[] | null> {
   const a = classifyCommandRisk(text, deps.config.securityProfile ?? "dev", hint);
   if (a.decision === "deny") return a.reasons;
-  if (mode === "auto" && a.decision !== "allow") return a.reasons;
+  if (a.decision !== "ask") return null;
+  if (mode === "auto") return a.reasons;
+  if (state.approved) return null;
+  if (!deps.askApproval) return a.reasons;
+  await deps.askApproval(`langkah verifikasi berisiko: ${text} (${a.reasons.join("; ")})`);
+  state.approved = true;
   return null;
 }
 
@@ -129,7 +141,7 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
         note: "Belum ada profil smoke. Tambahkan blok verify.smoke di devbridge.config.json: {cmd, args, readyPattern|url, timeoutMs}.",
       };
     }
-    const smokeBlocked = riskBlock(deps, `${def.cmd} ${(def.args ?? []).join(" ")}`.trim(), def.cmd, mode);
+    const smokeBlocked = await riskBlock(deps, `${def.cmd} ${(def.args ?? []).join(" ")}`.trim(), def.cmd, mode, { approved: false });
     if (smokeBlocked) {
       return {
         level, ok: false, configured: true, steps: [],
@@ -194,6 +206,7 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
   }
 
   const results: VerifyStepResult[] = [];
+  const approvalState = { approved: false };
   let ok = true;
   let incomplete = false;
   for (const step of steps) {
@@ -205,7 +218,7 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
       break;
     }
     const { text: stepText, hint } = stepCommandText(deps, step);
-    const blocked = riskBlock(deps, stepText, hint, mode);
+    const blocked = await riskBlock(deps, stepText, hint, mode, approvalState);
     if (blocked) {
       results.push({ kind: step.task ? "task" : "command", label: step.task ?? stepText, status: "blocked-risk", exitCode: null, outputTail: blocked.join("; ") });
       ok = false;

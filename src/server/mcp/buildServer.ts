@@ -639,7 +639,10 @@ export function buildServer(ctx: Ctx): McpServer {
     try {
       await ctx.policy.check("verify_project", `verify_project ${level}`);
       const budget = Math.max(15_000, 80_000 - (Date.now() - t0));
-      const result = await runVerifyLevel({ tasks: ctx.tasks, config: ctx.config }, level, budget);
+      const result = await runVerifyLevel(
+        { tasks: ctx.tasks, config: ctx.config, askApproval: (detail) => ctx.policy.askApproval("verify_project", detail) },
+        level, budget,
+      );
       ctx.activity.record({ source: "mcp", tool: "verify_project", argsSummary: JSON.stringify({ level }), ok: result.ok, durationMs: Date.now() - t0 });
       return textResult(result);
     } catch (e) {

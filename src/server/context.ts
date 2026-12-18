@@ -68,8 +68,13 @@ export interface Ctx {
   onShutdownRequest?: () => void;
 }
 
-/** Terapkan config ter-load ke ctx (tasks + limits + policy + verify + profil, in-place agar referensi tetap valid). */
-async function applyProjectConfig(ctx: Ctx): Promise<Record<string, TaskDef>> {
+/**
+ * Terapkan config ter-load ke ctx (in-place agar referensi tetap valid).
+ * securityProfile/policy/oauthEnabled HANYA dimuat ulang bila reloadSecurity=true
+ * (startup via loadProjectConfig langsung, atau persistPolicy dari UI) — jalur
+ * live-reload dari file tidak boleh mengubah aturan keamanan yang sedang berjalan.
+ */
+async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } = {}): Promise<Record<string, TaskDef>> {
   const cfg = await loadProjectConfig(ctx.root);
   const defaults = await defaultTasks(ctx.root);
   const merged = { ...defaults, ...cfg.tasks };
@@ -78,13 +83,15 @@ async function applyProjectConfig(ctx: Ctx): Promise<Record<string, TaskDef>> {
   Object.assign(ctx.config.limits, cfg.limits); // in-place: FileService memakai objek limits yang sama
   ctx.config.autoCheckpoint = cfg.autoCheckpoint ?? false;
   ctx.config.autoVerify = cfg.autoVerify ?? true;
-  ctx.config.securityProfile = cfg.securityProfile ?? "dev";
   ctx.config.verify = cfg.verify;
-  ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
   ctx.config.denylist = cfg.denylist;
-  ctx.policy.replaceAll(cfg.policy ?? {});
+  if (opts.reloadSecurity) {
+    ctx.config.securityProfile = cfg.securityProfile ?? "dev";
+    ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
+    ctx.policy.replaceAll(cfg.policy ?? {});
+    ctx.oauth.enabled = (cfg.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
+  }
   ctx.files.applyConfig({ autoCheckpoint: ctx.config.autoCheckpoint, denylist: cfg.denylist });
-  ctx.oauth.enabled = (cfg.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
   return merged;
 }
 
@@ -163,11 +170,11 @@ async function readRawConfig(ctx: Ctx): Promise<Record<string, any>> {
   }
 }
 
-async function writeRawConfig(ctx: Ctx, obj: Record<string, any>) {
+async function writeRawConfig(ctx: Ctx, obj: Record<string, any>, reloadSecurity = false) {
   const file = path.join(ctx.root, "devbridge.config.json");
   await writeFile(file, JSON.stringify(obj, null, 2) + "\n", "utf8");
   ctx.configStamp = await configStampOf(ctx);
-  await applyProjectConfig(ctx);
+  await applyProjectConfig(ctx, { reloadSecurity });
 }
 
 /**
@@ -211,7 +218,7 @@ export async function unregisterTask(ctx: Ctx, name: string): Promise<{ name: st
 export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "ask" | "deny"): Promise<Record<string, string>> {
   const raw = await readRawConfig(ctx);
   raw.policy = { ...(raw.policy ?? {}), [tool]: value };
-  await writeRawConfig(ctx, raw);
+  await writeRawConfig(ctx, raw, true); // jalur UI pemilik: policy baru langsung berlaku + persisten
   return ctx.policy.all();
 }
 
