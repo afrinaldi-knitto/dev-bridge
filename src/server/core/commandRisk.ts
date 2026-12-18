@@ -67,6 +67,7 @@ const SECRET_TOKEN_RES: RegExp[] = [
   /(^|\/)\.ssh(\/|$)/,
   /\.git\/(config|credentials)$/,
   /\.aws\/credentials$/,
+  /(^|\/)\.devbridge(\/|$)/,
 ];
 
 // Pola risky per-segmen: mutasi/hapus/install/publish/eksekusi kode arbitrer.
@@ -76,7 +77,8 @@ const RISKY: { re: RegExp; why: string }[] = [
   { re: /\b(mkdir|md|New-Item)\b/i, why: "membuat direktori/file" },
   { re: /\b(Set-Content|Out-File|Add-Content|Remove-Item|tee|sc)\b/i, why: "menulis/menghapus via cmdlet shell" },
   { re: />>?\s*\S/, why: "redirect tulis (>)" },
-  { re: /\b(npm|pnpm|yarn|bun)\s+(install|add|remove|rm|update|upgrade|publish)\b/i, why: "ubah dependensi (install/add/remove)" },
+  { re: /\b(npm|pnpm|yarn|bun)\s+(install|i|ci|add|remove|rm|uninstall|un|update|up|upgrade|init|create|link|rebuild|publish)\b/i, why: "ubah dependensi (install/add/remove)" },
+  { re: /\b(rg|ripgrep)(\.exe)?\b[^|;&]*--(pre|hostname-bin)\b/i, why: "ripgrep menjalankan perintah eksternal (--pre)" },
   { re: /\b(pip|pip3|uv|poetry|conda|gem|cargo|go|apt|apt-get|brew|winget|choco|scoop|dnf|yum|pacman)\b[^|;&]*\b(install|add|remove|update|upgrade|uninstall)\b/i, why: "install/ubah paket sistem" },
   { re: /\bgit\s+(push|commit|merge|rebase|reset|checkout|switch|restore|stash\s+(push|apply|pop)|tag|branch\s+-[dD])\b/i, why: "mutasi git (push/commit/dll.)" },
   { re: /\b(curl|wget|Invoke-WebRequest|iwr)\b/i, why: "akses jaringan (curl/wget)" },
@@ -171,12 +173,43 @@ function segmentMentionsSecret(segment: string): boolean {
 
 type SegRisk = { risk: CommandRisk; why?: string };
 
+/** Argumen posisional pertama setelah token perintah (flag dan nilai -m dilewati). */
+function firstPositionalArg(segment: string, cmdHint?: string): string | null {
+  let rest = stripEnvAssignments(segment);
+  if (cmdHint && rest.startsWith(cmdHint)) {
+    rest = rest.slice(cmdHint.length);
+  } else if (rest.startsWith('"')) {
+    const end = rest.indexOf('"', 1);
+    rest = end > 0 ? rest.slice(end + 1) : rest;
+  } else {
+    const m = rest.match(/^\S+\s+/);
+    if (m) rest = rest.slice(m[0].length);
+  }
+  const toks = rest.split(/\s+/).filter(Boolean);
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i]!;
+    if (t.startsWith("-")) {
+      if (t === "-m") i++; // nilai berikutnya adalah nama modul
+      continue;
+    }
+    return t;
+  }
+  return null;
+}
+
 function classifySegment(segment: string, cmdHint?: string): SegRisk {
   for (const { re, why } of RISKY) {
     if (re.test(segment)) return { risk: "risky", why };
   }
   const token = cmdHint ? tokenFromHint(cmdHint) : firstTokenOf(segment);
   const versionOrHelp = /\s--(version|help)\b|\s-(v|h)\b/.test(segment);
+  // Interpreter menjalankan file script: isinya kode arbitrer apa pun — minta approval.
+  // Pengecualian: --version/--help/--check (tidak menjalankan script).
+  if (["node", "python", "python3", "py", "deno", "bun"].includes(token) && !versionOrHelp && !/\s--check\b/.test(segment)) {
+    if (firstPositionalArg(segment, cmdHint)) {
+      return { risk: "risky", why: `menjalankan file script via ${token}` };
+    }
+  }
   const segClean = stripEnvAssignments(segment);
   const second = segClean.split(/\s+/)[1]?.toLowerCase().replace(/\.(exe|cmd|bat|com)$/, "") ?? "";
   const gitSafe = token === "git" && SAFE_GIT_SUB.has(second);

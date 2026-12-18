@@ -102,6 +102,17 @@ describe("SEC-02 klasifikasi risiko per-segmen", () => {
     expect(d("echo ok && git status")).toBe("allow");
     expect(d("node --version", process.execPath)).toBe("allow");
   });
+
+  it("F2: verba dependensi penuh, rg --pre, path .devbridge, dan script interpreter adalah risky/deny", () => {
+    expect(d("npm i left-pad")).toBe("ask");
+    expect(d("npm ci")).toBe("ask");
+    expect(d("npm uninstall left-pad")).toBe("ask");
+    expect(d("type C:/Users/x/.devbridge/vault.json")).toBe("deny");
+    expect(d("rg --pre calc x .")).toBe("ask");
+    expect(d("node script.js", "node")).toBe("ask");
+    expect(d("python render.py", "python")).toBe("ask");
+    expect(d("node --check script.js", "node")).toBe("allow");
+  });
 });
 
 describe("SEC-03 denylist case-insensitive di Windows", () => {

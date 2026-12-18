@@ -16,6 +16,8 @@ Ringkasan threat model (rencana §8) dan mitigasi yang sudah diimplementasikan:
 | Agent tak terkendali | **Kill switch** di UI menolak semua mutasi agent dan membatalkan job aktif. |
 | Resource exhaustion | Timeout per task, ring buffer output 1 MB, batas ukuran baca/tulis, satu job aktif per nama task, `run_task` maks menunggu 60 dtk lalu polling (`get_task_output`) — menghindari timeout proxy Cloudflare ±100 dtk (524). |
 
+> **Batas klasifikasi risiko:** `commandRisk` adalah guardrail heuristik (pola perintah), bukan sandbox. Interpreter yang menjalankan file script, `npx`, `rg --pre`, dan sejenisnya kini masuk kelas risky (approval), tetapi klasifikasi teks tidak bisa membuktikan keamanan isi script yang dijalankan. Untuk isolasi sungguhan, jalankan DevBridge di akun Windows terbatas, VM, atau container. Terkait config: agent tidak bisa menulis `devbridge.config.json` secara langsung (hanya lewat `register_task` yang kini default-`ask`, atau pemilik di UI/editor), dan perubahan `securityProfile`/`policy` dari file hanya diterapkan saat startup atau lewat panel policy UI — live-reload tidak melonggarkan aturan yang sedang berjalan.
+
 ## Task dikelola agent (keputusan sadar pemilik)
 
 Atas permintaan pemilik, `devbridge.config.json` **boleh ditulis agent** (lewat tool `register_task`/`unregister_task` atau `write_file`/`str_replace` langsung) dan perubahan langsung berlaku via live-reload — pemilik tidak perlu mengedit config manual hanya agar agent bisa menjalankan perintah sesuai rencananya. Konsekuensinya disadari penuh: agent yang terkompromi (mis. prompt injection dari isi file) bisa mendaftarkan perintahnya sendiri. Pengaman yang tersisa dan tidak menghambat automasi:
