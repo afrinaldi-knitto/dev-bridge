@@ -236,22 +236,35 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   });
 
   // ---- Dialog folder native (tombol Ubah di Project root) ----
-  app.get("/api/fs/pick-folder", ah(async (_req, res) => {
-    const run = (cmd: string, args: string[]) => new Promise<{ ok: boolean; out: string; err?: string }>((resolve) => {
-      execFile(cmd, args, { timeout: 600_000, windowsHide: true, maxBuffer: 1_000_000 }, (err, stdout, stderr) =>
-        resolve({ ok: !err, out: String(stdout).trim(), err: err ? String(stderr || err.message).trim() : undefined }));
+  app.get("/api/fs/pick-folder", ah(async (req, res) => {
+    const initialRaw = typeof req.query.initial === "string" && req.query.initial.trim() ? req.query.initial.trim() : ctx.root;
+    const initialDir = path.resolve(initialRaw);
+    const run = (cmd: string, args: string[], extraEnv?: Record<string, string>) => new Promise<{ ok: boolean; out: string; err?: string }>((resolve) => {
+      execFile(
+        cmd,
+        args,
+        { timeout: 600_000, windowsHide: true, maxBuffer: 1_000_000, env: extraEnv ? { ...process.env, ...extraEnv } : process.env },
+        (err, stdout, stderr) =>
+          resolve({ ok: !err, out: String(stdout).trim(), err: err ? String(stderr || err.message).trim() : undefined }),
+      );
     });
     let r: { ok: boolean; out: string; err?: string };
     if (process.platform === "win32") {
+      // Gunakan OpenFileDialog agar membuka File Explorer modern (bukan dialog pohon lama FolderBrowserDialog).
+      // Path awal dikirim lewat env agar aman dari karakter kutip/khusus di PowerShell.
       const ps = [
         "Add-Type -AssemblyName System.Windows.Forms;",
-        "$owner = New-Object System.Windows.Forms.Form; $owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.Opacity = 0; $owner.Width = 1; $owner.Height = 1; $owner.StartPosition = 'Manual'; $owner.Left = -2000; $owner.Top = -2000; $owner.Show();",
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog;",
-        "$d.Description = 'Pilih folder project untuk DevBridge'; $d.ShowNewFolderButton = $true;",
-        "$r = $d.ShowDialog($owner); $owner.Close();",
-        "if ($r -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }",
+        "[System.Windows.Forms.Application]::EnableVisualStyles();",
+        "$owner = New-Object System.Windows.Forms.Form;",
+        "$owner.TopMost = $true; $owner.ShowInTaskbar = $false; $owner.FormBorderStyle = 'None'; $owner.Opacity = 0; $owner.Width = 1; $owner.Height = 1; $owner.StartPosition = 'CenterScreen';",
+        "$d = New-Object System.Windows.Forms.OpenFileDialog;",
+        "$d.Title = 'Pilih folder project untuk DevBridge';",
+        "$d.ValidateNames = $false; $d.CheckFileExists = $false; $d.CheckPathExists = $true;",
+        "$d.FileName = 'Pilih folder ini';",
+        "if ($env:DEVBRIDGE_PICK_INITIAL -and (Test-Path -LiteralPath $env:DEVBRIDGE_PICK_INITIAL -PathType Container)) { $d.InitialDirectory = $env:DEVBRIDGE_PICK_INITIAL }",
+        "try { $owner.Show(); $owner.Activate(); $owner.BringToFront(); $res = $d.ShowDialog($owner); if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $p = Split-Path -Parent $d.FileName; if ($p) { Write-Output $p } } } finally { $d.Dispose(); $owner.Close(); $owner.Dispose() }",
       ].join(" ");
-      r = await run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps]);
+      r = await run("powershell.exe", ["-NoProfile", "-STA", "-Command", ps], { DEVBRIDGE_PICK_INITIAL: initialDir });
     } else if (process.platform === "darwin") {
       r = await run("osascript", ["-e", 'POSIX path of (choose folder with prompt "Pilih folder project untuk DevBridge")']);
     } else {

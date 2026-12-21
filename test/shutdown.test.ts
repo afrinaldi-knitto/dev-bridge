@@ -34,10 +34,33 @@ afterAll(async () => {
 });
 
 describe("tombol Berhenti + shutdown anti-hang", () => {
-  it("UI memuat tombol shutdown", async () => {
+  it("UI memuat tombol shutdown dan panduan hentikan proses lintas OS + prompt agent", async () => {
     const ui = await (await fetch(`${base}/`)).text();
     expect(ui).toContain('id="shutdownBtn"');
     expect(ui).toContain("/api/system/shutdown");
+    expect(ui).toContain("Windows — PowerShell");
+    expect(ui).toContain("Get-CimInstance Win32_Process");
+    expect(ui).toContain("Windows — Command Prompt (CMD)");
+    expect(ui).toContain("netstat -aon");
+    expect(ui).toContain("macOS — Terminal");
+    expect(ui).toContain("lsof -ti tcp:");
+    expect(ui).toContain("Linux — Terminal");
+    expect(ui).toContain("fuser -k");
+    expect(ui).toContain("Prompt untuk Agent");
+  });
+
+  it("UI memakai custom scrollbar kartu kanan, modal konfirmasi tanpa alert/confirm bawaan, dan feedback tombol salin", async () => {
+    const ui = await (await fetch(`${base}/`)).text();
+    expect(ui).toContain(".card-scroll::-webkit-scrollbar");
+    expect(ui).toContain('id="approvalsScroll" class="card-scroll"');
+    expect(ui).toContain('id="activity" class="activity-list card-scroll mono"');
+    expect(ui).toContain('id="checkpoints" class="card-scroll mono small"');
+    expect(ui).not.toMatch(/\b(?:confirm|alert)\(/);
+    expect(ui).toContain("copyWithFeedback");
+    expect(ui).toContain(".btn.copy-ok");
+    expect(ui).toContain(".btn.copy-fail");
+    expect(ui).toContain('"Tersalin"');
+    expect(ui).toContain('"Gagal"');
   });
 
   it("endpoint shutdown: tanpa launch key 401; dengan key memanggil handler sekali", async () => {

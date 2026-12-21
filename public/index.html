@@ -45,6 +45,8 @@
   .btn.danger { background:var(--bad-bg); border-color:var(--bad); color:var(--bad-t); }
   .btn.danger-ghost { background:transparent; border-color:var(--bad); color:var(--bad); }
   .btn.active { background:var(--bad-bg); border-color:var(--bad); color:var(--bad-t); }
+  .btn.copy-ok { background:var(--ok-bg); border-color:var(--ok); color:var(--ok-t); }
+  .btn.copy-fail { background:var(--bad-bg); border-color:var(--bad); color:var(--bad-t); }
 
   .tabs { display:flex; align-items:center; gap:8px; min-width:0; }
   .tab { height:26px; padding:0 14px; border-radius:6px; border:1px solid transparent; background:transparent; color:var(--mut); font:inherit; font-size:11px; display:inline-flex; align-items:center; justify-content:center; cursor:pointer; white-space:nowrap; }
@@ -109,6 +111,16 @@
   .agent-context { font-size:11px; color:var(--purple); display:flex; align-items:center; gap:6px; }
   .activity-list { display:flex; flex-direction:column; gap:3px; font-size:10px; }
   .activity-list div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card-scroll { overflow-y:auto; overscroll-behavior:contain; padding-right:4px; scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }
+  .card-scroll::-webkit-scrollbar { width:6px; height:6px; }
+  .card-scroll::-webkit-scrollbar-track { background:transparent; border-radius:999px; }
+  .card-scroll::-webkit-scrollbar-thumb { background:#2A3850; border-radius:999px; }
+  .card-scroll::-webkit-scrollbar-thumb:hover { background:#3D5275; }
+  .card-scroll::-webkit-scrollbar-button { display:none; height:0; width:0; }
+  #approvalsScroll { max-height:240px; }
+  #activity { max-height:180px; }
+  #checkpoints { max-height:200px; }
+  .confirm-icon.ok { background:var(--ok-bg); color:var(--ok-t); }
   .empty { color:var(--faint); font-size:11px; }
 
   /* ---------- bottom ---------- */
@@ -244,6 +256,10 @@
         <summary>Info OAuth (Gemini)</summary>
         <div id="oauthInfo" class="mono" style="margin-top:6px"></div>
       </details>
+      <details id="dynClientsWrap" hidden>
+        <summary>Client dinamis terdaftar (<span id="dynClientCount">0</span>)</summary>
+        <div id="dynClientsList" style="margin-top:6px"></div>
+      </details>
       <details>
         <summary>Cara menyambungkan</summary>
         <div class="muted" style="margin-top:6px;line-height:1.6">
@@ -257,9 +273,11 @@
 
     <section class="card">
       <div class="card-title">Persetujuan <span class="count" id="apprCount"></span> <button id="clearApprBtn" class="btn sm danger" disabled title="Tolak semua persetujuan yang menunggu, tolak permintaan OAuth pending, dan hapus client dinamis terdaftar beserta tokennya">Bersihkan</button></div>
-      <div id="approvals" class="empty">Tidak ada.</div>
-      <div class="card-title" id="oauthTitle" style="margin-top:6px" hidden>OAuth Gemini <span class="count" id="oauthCount"></span></div>
-      <div id="oauthPending" class="empty">Tidak ada permintaan koneksi.</div>
+      <div id="approvalsScroll" class="card-scroll">
+        <div id="approvals" class="empty">Tidak ada.</div>
+        <div class="card-title" id="oauthTitle" style="margin-top:6px" hidden>OAuth Gemini <span class="count" id="oauthCount"></span></div>
+        <div id="oauthPending" class="empty">Tidak ada permintaan koneksi.</div>
+      </div>
     </section>
 
     <section class="card">
@@ -270,12 +288,12 @@
 
     <section class="card">
       <div class="card-title">Aktivitas terakhir</div>
-      <div id="activity" class="activity-list mono">Memuat…</div>
+      <div id="activity" class="activity-list card-scroll mono">Memuat…</div>
     </section>
 
     <section class="card">
       <div class="card-title">Checkpoint</div>
-      <div id="checkpoints" class="mono small">Memuat…</div>
+      <div id="checkpoints" class="card-scroll mono small">Memuat…</div>
       <div class="muted small">Dibuat otomatis saat agent mengubah file.</div>
     </section>
   </aside>
@@ -340,6 +358,7 @@
           <input id="connectRoot" class="mono" spellcheck="false" placeholder="C:\path\ke\project" />
           <button id="connectBrowse" class="btn">Ubah</button>
         </div>
+        <div id="connectBrowseMsg" class="small" style="margin-top:4px;color:var(--bad-t)" hidden></div>
         <div class="muted small" style="margin-top:6px">Mengubah root akan memulai ulang DevBridge pada port yang sama dengan kunci UI baru.</div>
       </div>
 
@@ -643,20 +662,45 @@ async function renderOauthPending() {
       d.querySelectorAll("button")[1].onclick = async () => { await api("/api/oauth/pending/" + p.id, { method: "POST", body: JSON.stringify({ decision: "deny" }) }); refreshSide(); };
       w.appendChild(d);
     }
-    // Client dinamis hasil DCR: client_credentials hanya jalan setelah pemilik memercayainya di sini.
+    // Client dinamis hasil DCR disimpan di panel terpisah (Info Koneksi) agar kartu Persetujuan
+    // hanya berisi permintaan OAuth/tool yang memang menunggu keputusan pemilik.
+    // client_credentials tetap ditolak server sampai pemilik menekan "Percayai client ini".
     try {
       const cl = await api("/api/oauth/clients");
       const dynClients = (cl.clients || []).filter((x) => x.source === "dynamic");
       dynClientN = dynClients.length;
       updateClearBtn();
-      for (const c of dynClients) {
-        const d = document.createElement("div");
-        d.className = "item";
-        d.innerHTML = `<b>Client dinamis</b><div class="mono">client: ${esc(c.clientId)}<br>redirect: ${esc((c.redirectUris || []).join(", "))}<br>status: ${c.approved ? "dipercayai (client_credentials boleh)" : "belum dipercaya"}</div><small>${esc(c.createdAt)}</small>
-          ${c.approved ? "" : '<div class="item-actions"><button class="btn ok sm">Percayai client ini</button></div>'}`;
-        const b = d.querySelector("button");
-        if (b) b.onclick = async () => { if (confirm("Percayai client " + c.clientId + "? Client ini lalu bisa meminta token akses MCP tanpa login browser.")) { await api("/api/oauth/clients/" + encodeURIComponent(c.clientId) + "/approve", { method: "POST", body: "{}" }); refreshSide(); } };
-        w.appendChild(d);
+      const wrap = $("#dynClientsWrap");
+      const list = $("#dynClientsList");
+      const cnt = $("#dynClientCount");
+      if (wrap && list && cnt) {
+        wrap.hidden = !dynClients.length;
+        cnt.textContent = String(dynClients.length);
+        list.innerHTML = "";
+        for (const c of dynClients) {
+          const d = document.createElement("div");
+          d.className = "item";
+          d.innerHTML = `<b>Client dinamis</b><div class="mono">client: ${esc(c.clientId)}<br>redirect: ${esc((c.redirectUris || []).join(", "))}<br>status: ${c.approved ? "dipercayai (client_credentials boleh)" : "OAuth browser saja (client_credentials diblokir)"}</div><small>${esc(c.createdAt)}</small>
+            ${c.approved ? "" : '<div class="item-actions"><button class="btn ok sm">Percayai client ini</button></div>'}`;
+          const b = d.querySelector("button");
+          if (b) b.onclick = () => openModal({
+            icon: "✓",
+            iconTone: "ok",
+            title: "Percayai client dinamis?",
+            sub: "Client ID: " + c.clientId,
+            bullets: [
+              "Client ini diizinkan memakai alur client_credentials.",
+              "Setelah dipercayai, client ini bisa meminta token akses MCP tanpa login browser.",
+            ],
+            okText: "Percayai client",
+            okClass: "btn ok",
+            onConfirm: async () => {
+              await api("/api/oauth/clients/" + encodeURIComponent(c.clientId) + "/approve", { method: "POST", body: "{}" });
+              refreshSide();
+            },
+          });
+          list.appendChild(d);
+        }
       }
     } catch (e) { /* diamkan */ }
   } catch (e) { /* diamkan */ }
@@ -682,9 +726,26 @@ async function renderCheckpoints() {
       d.className = "item";
       d.innerHTML = `<span class="mono">${esc(cp.id)}</span><br><small>${esc(cp.createdAt)} · ubah:${cp.backups.length} buat:${cp.created.length} hapus:${cp.deleted.length}</small>
         <div class="item-actions"><button class="btn danger sm">Restore</button></div>`;
-      d.querySelector("button").onclick = async () => {
-        if (confirm("Restore ke " + cp.id + "?")) { await api("/api/checkpoints/" + encodeURIComponent(cp.id) + "/restore", { method: "POST", body: "{}" }); loadChanges(); alert("Checkpoint direstore."); }
-      };
+      d.querySelector("button").onclick = () => openModal({
+        icon: "↺",
+        title: "Restore checkpoint?",
+        sub: "Mengembalikan file project ke kondisi checkpoint " + cp.id + ".",
+        bullets: [
+          `Ubah: ${cp.backups.length} file · Buat: ${cp.created.length} file · Hapus: ${cp.deleted.length} file.`,
+          "Perubahan lokal setelah checkpoint ini dapat tertimpa.",
+        ],
+        okText: "Restore sekarang",
+        okClass: "btn danger",
+        onConfirm: async () => {
+          try {
+            await api("/api/checkpoints/" + encodeURIComponent(cp.id) + "/restore", { method: "POST", body: "{}" });
+            loadChanges();
+            openNotice("Checkpoint direstore", "Perubahan file telah dikembalikan ke checkpoint " + cp.id + ".", "✓", "ok");
+          } catch (e) {
+            openNotice("Gagal merestore checkpoint", String(e?.hint || e?.error || e?.message || "Terjadi kesalahan saat merestore checkpoint."), "!");
+          }
+        },
+      });
       w.appendChild(d);
     }
   } catch (e) {}
@@ -708,7 +769,7 @@ async function renderConnection() {
       $("#oauthInfo").innerHTML =
         `OAuth: ${conn.oauth.enabled ? "aktif" : "NONAKTIF"}<br>Client ID: <span id="oauthCid">${esc(conn.oauth.clientId)}</span><br>Authorize: ${esc(conn.oauth.authorizationUrl)}<br>Token: ${esc(conn.oauth.tokenUrl)}<br><button id="copyOauthSecretBtn" class="btn sm" style="margin-top:6px">Salin Client Secret</button> <small class="muted">(isi manual di Gemini, atau kosongkan untuk DCR otomatis)</small>`;
       const b = $("#copyOauthSecretBtn");
-      if (b) b.onclick = () => navigator.clipboard?.writeText(conn.oauth.clientSecret || "");
+      if (b) b.onclick = () => copyWithFeedback(b, conn.oauth.clientSecret || "", "Salin Client Secret");
     }
     // loadProject TIDAK dipanggil dari sini: refreshSide() berjalan tiap 8 detik dan
     // /api/project mengeksekusi proses git — itu penyebab blink CMD di Windows.
@@ -817,52 +878,176 @@ function upsertJob(jobId, patch) {
 }
 
 /* ---------------- main wiring ---------------- */
-/* ---------------- modal konfirmasi Kill switch / Berhenti ---------------- */
+/* ---------------- modal konfirmasi Kill switch / Berhenti / UI ---------------- */
 let confirmAction = null;
+function openModal({ icon = "!", iconTone = "", title, sub = "", bullets = [], okText = "Lanjutkan", okClass = "btn danger", showExec = true, onConfirm = null }) {
+  const iconEl = $("#confirmIcon");
+  iconEl.textContent = icon;
+  iconEl.className = "confirm-icon" + (iconTone ? " " + iconTone : "");
+  $("#confirmTitle").textContent = title;
+  $("#confirmSub").textContent = sub;
+  const bulletsEl = $("#confirmBullets");
+  bulletsEl.innerHTML = bullets.map((t) => `<li>${esc(t)}</li>`).join("");
+  bulletsEl.hidden = !bullets.length;
+  const execBtn = $("#confirmExec");
+  execBtn.hidden = !showExec;
+  execBtn.textContent = okText;
+  execBtn.className = okClass;
+  confirmAction = showExec ? onConfirm : null;
+  $("#confirmDlg").showModal();
+}
+function openNotice(title, sub, icon = "!", iconTone = "") {
+  openModal({ icon, iconTone, title, sub, bullets: [], showExec: false });
+}
+async function copyWithFeedback(btn, text, origLabel) {
+  if (!btn) return;
+  const label = origLabel || btn.dataset.origLabel || btn.textContent;
+  btn.dataset.origLabel = label;
+  let ok = false;
+  if (text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        ta.remove();
+      } catch {
+        ok = false;
+      }
+    }
+  }
+  clearTimeout(btn._copyTimer);
+  btn.classList.remove("copy-ok", "copy-fail");
+  btn.classList.add(ok ? "copy-ok" : "copy-fail");
+  btn.textContent = ok ? "Tersalin" : "Gagal";
+  btn._copyTimer = setTimeout(() => {
+    btn.classList.remove("copy-ok", "copy-fail");
+    btn.textContent = label;
+  }, 1800);
+}
 function openConfirm(kind) {
   const killOn = !$("#killTxt").hidden;
   if (kind === "kill") {
-    $("#confirmIcon").textContent = "!";
-    $("#confirmTitle").textContent = killOn ? "Matikan Kill switch?" : "Aktifkan Kill switch?";
-    $("#confirmSub").textContent = "Membekukan aksi agent tanpa mematikan DevBridge.";
-    $("#confirmBullets").innerHTML = [
-      "Menolak semua mutasi agent: tulis, hapus, pindah, dan eksekusi perintah.",
-      "Job yang sedang berjalan dibatalkan.",
-      "UI dan tunnel tetap hidup; bisa dimatikan lagi kapan saja.",
-    ].map((t) => `<li>${esc(t)}</li>`).join("");
-    $("#confirmExec").textContent = killOn ? "Matikan kill switch" : "Aktifkan kill switch";
-    $("#confirmExec").className = "btn " + (killOn ? "ok" : "danger");
-    confirmAction = async () => {
-      await api("/api/killswitch", { method: "POST", body: JSON.stringify({ on: !killOn }) });
-      loadProject();
-    };
+    openModal({
+      icon: "!",
+      iconTone: killOn ? "ok" : "",
+      title: killOn ? "Matikan Kill switch?" : "Aktifkan Kill switch?",
+      sub: "Membekukan aksi agent tanpa mematikan DevBridge.",
+      bullets: [
+        "Menolak semua mutasi agent: tulis, hapus, pindah, dan eksekusi perintah.",
+        "Job yang sedang berjalan dibatalkan.",
+        "UI dan tunnel tetap hidup; bisa dimatikan lagi kapan saja.",
+      ],
+      okText: killOn ? "Matikan kill switch" : "Aktifkan kill switch",
+      okClass: "btn " + (killOn ? "ok" : "danger"),
+      onConfirm: async () => {
+        await api("/api/killswitch", { method: "POST", body: JSON.stringify({ on: !killOn }) });
+        loadProject();
+      },
+    });
   } else {
-    $("#confirmIcon").textContent = "⏻";
-    $("#confirmTitle").textContent = "Hentikan DevBridge?";
-    $("#confirmSub").textContent = "Mematikan seluruh jembatan, tunnel, dan proses server.";
-    $("#confirmBullets").innerHTML = [
-      "Cloudflare Tunnel dimatikan dan semua task dibatalkan.",
-      "Server dan UI berhenti; halaman ini tidak bisa dipakai lagi.",
-      "Tidak bisa dibatalkan dari UI — jalankan ulang dari terminal.",
-    ].map((t) => `<li>${esc(t)}</li>`).join("");
-    $("#confirmExec").textContent = "⏻ Hentikan sekarang";
-    $("#confirmExec").className = "btn danger";
-    confirmAction = doShutdown;
+    openModal({
+      icon: "⏻",
+      title: "Hentikan DevBridge?",
+      sub: "Mematikan seluruh jembatan, tunnel, dan proses server.",
+      bullets: [
+        "Cloudflare Tunnel dimatikan dan semua task dibatalkan.",
+        "Server dan UI berhenti; halaman ini tidak bisa dipakai lagi.",
+        "Tidak bisa dibatalkan dari UI — jalankan ulang dari terminal.",
+      ],
+      okText: "⏻ Hentikan sekarang",
+      okClass: "btn danger",
+      onConfirm: doShutdown,
+    });
   }
-  $("#confirmDlg").showModal();
 }
 async function doShutdown() {
   appendTerminal("[system] mematikan tunnel, task, dan server…\n");
-  const stopScreen = (title, msg) => {
-    document.title = "DevBridge berhenti";
-    document.body.innerHTML = `<div style="display:flex;height:100vh;align-items:center;justify-content:center;background:#0B0F16;color:#E6EDF3;font-family:Inter,system-ui,sans-serif"><div style="text-align:center;max-width:520px;padding:0 20px"><div style="width:40px;height:40px;border-radius:12px;background:#5B8DEF;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">D</div><h2 style="margin:0 0 6px">${esc(title)}</h2><p style="color:#8B98A9">${esc(msg)}</p></div></div>`;
+  const stopScreen = (title, msg, showGuide = false) => {
+    const port = /^\d+$/.test(location.port) ? location.port : "7777";
+    const guides = [
+      {
+        label: "Windows — PowerShell",
+        cmd: "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'node.exe' -and $_.CommandLine -match 'devbridge') -or $_.Name -eq 'cloudflared.exe' } | ForEach-Object { taskkill /PID $_.ProcessId /T /F }",
+      },
+      {
+        label: "Windows — Command Prompt (CMD)",
+        cmd: `for /f "tokens=5" %a in ('netstat -aon ^| findstr ":${port}" ^| findstr "LISTENING"') do taskkill /PID %a /T /F\ntaskkill /IM cloudflared.exe /F`,
+      },
+      {
+        label: "macOS — Terminal",
+        cmd: `pkill -f "devbridge" 2>/dev/null; pkill -x cloudflared 2>/dev/null; lsof -ti tcp:${port} | xargs kill -9 2>/dev/null`,
+      },
+      {
+        label: "Linux — Terminal",
+        cmd: `pkill -f "devbridge" 2>/dev/null; pkill -x cloudflared 2>/dev/null; fuser -k ${port}/tcp 2>/dev/null`,
+      },
+    ];
+    const agentPrompt = `Hentikan seluruh service dan proses yang masih nyangkut untuk project DevBridge di mesin ini (proses Node.js yang menjalankan devbridge atau mendengarkan port ${port}, termasuk child process dan proses cloudflared terkait). Cek dulu daftar proses aktif sesuai OS yang digunakan, hentikan prosesnya secara bersih lalu paksa jika masih bertahan, dan verifikasi bahwa port ${port} sudah bebas sehingga \`node bin/devbridge.js start\` dapat dijalankan kembali.`;
+    const cardStyle = "text-align:left;background:#121A29;border:1px solid #1F2A3C;border-radius:10px;padding:12px 14px;margin-top:10px";
+    const preStyle = "margin:8px 0 0;padding:10px;background:#0B0F16;border:1px solid #1F2A3C;border-radius:8px;color:#C9D1D9;font:11px/1.55 Consolas,'Cascadia Mono',monospace;white-space:pre-wrap;word-break:break-word;user-select:all";
+    const btnStyle = "height:24px;padding:0 10px;border-radius:6px;border:1px solid #2A3850;background:#1F2A3C;color:#E6EDF3;font:inherit;font-size:11px;cursor:pointer;white-space:nowrap";
+    const guideHtml = showGuide ? `
+      <div style="text-align:left;margin-top:20px;border-top:1px solid #1F2A3C;padding-top:16px">
+        <div style="font-size:13px;font-weight:700;color:#E6EDF3">Panduan menghentikan proses yang nyangkut</div>
+        <p style="margin:4px 0 0;font-size:12px;color:#8B98A9">Jika <code>node bin/devbridge.js start</code> menampilkan <code>EADDRINUSE</code> pada port ${esc(port)}, jalankan salah satu perintah berikut sesuai OS Anda:</p>
+        ${guides.map((g, i) => `
+          <div style="${cardStyle}">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <strong style="font-size:12px;color:#E6EDF3">${esc(g.label)}</strong>
+              <button type="button" data-copy-idx="${i}" style="${btnStyle}">Salin</button>
+            </div>
+            <pre style="${preStyle}">${esc(g.cmd)}</pre>
+          </div>`).join("")}
+        <div style="${cardStyle};border-color:#2D4B7A;background:#0F1B2E;margin-top:14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <strong style="font-size:12px;color:#79C0FF">Prompt untuk Agent (jika perintah di atas belum berhasil)</strong>
+            <button type="button" data-copy-agent="1" style="${btnStyle}">Salin prompt</button>
+          </div>
+          <pre style="${preStyle}">${esc(agentPrompt)}</pre>
+        </div>
+      </div>` : "";
+    document.title = showGuide ? title : "DevBridge berhenti";
+    document.body.innerHTML = `<div style="display:flex;min-height:100vh;align-items:center;justify-content:center;background:#0B0F16;color:#E6EDF3;font-family:Inter,system-ui,sans-serif;overflow:auto;padding:32px 20px;box-sizing:border-box"><div style="text-align:center;width:100%;max-width:${showGuide ? "680px" : "520px"}"><div style="width:40px;height:40px;border-radius:12px;background:#5B8DEF;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:20px">D</div><h2 style="margin:0 0 6px">${esc(title)}</h2><p style="margin:0;color:#8B98A9;font-size:13px;line-height:1.5">${esc(msg)}</p>${guideHtml}</div></div>`;
+    if (showGuide) {
+      const bindCopy = (btn, text, orig) => {
+        btn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          btn.textContent = "Tersalin";
+          setTimeout(() => { btn.textContent = orig; }, 1600);
+        };
+      };
+      document.querySelectorAll("[data-copy-idx]").forEach((btn) => {
+        const g = guides[Number(btn.getAttribute("data-copy-idx"))];
+        if (g) bindCopy(btn, g.cmd, "Salin");
+      });
+      const agentBtn = document.querySelector("[data-copy-agent]");
+      if (agentBtn) bindCopy(agentBtn, agentPrompt, "Salin prompt");
+    }
   };
   try {
     await api("/api/system/shutdown", { method: "POST", body: "{}" });
   } catch (e) {
     // Sesi kedaluwarsa (mis. tab lama dari server sebelumnya) membuat POST ditolak —
     // server MASIH berjalan. Jangan pura-pura berhenti.
-    stopScreen("Gagal mematikan server", `Server menolak perintah berhenti (${esc(e?.hint || e?.error || e?.message || "error")}). Kemungkinan sesi UI ini kedaluwarsa setelah restart. Buka kembali URL UI terbaru dari terminal, atau hentikan manual dari terminal tempat DevBridge dijalankan (Ctrl+C).`);
+    stopScreen("Gagal mematikan server", `Server menolak perintah berhenti (${e?.hint || e?.error || e?.message || "error"}). Kemungkinan sesi UI ini kedaluwarsa setelah restart. Buka kembali URL UI terbaru dari terminal, atau hentikan manual memakai panduan di bawah.`, true);
     return;
   }
   // Pastikan server benar-benar berhenti sebelum menyatakan sukses.
@@ -874,7 +1059,7 @@ async function doShutdown() {
   if (stopped) {
     stopScreen("DevBridge berhenti", "Cloudflare Tunnel dan semua proses sudah dimatikan. Tab ini boleh ditutup.");
   } else {
-    stopScreen("Server belum berhenti", "Perintah berhenti diterima, tapi server masih merespons setelah 6 detik. Tunggu sebentar lagi, atau hentikan manual dari terminal tempat DevBridge dijalankan (Ctrl+C).");
+    stopScreen("Server belum berhenti", "Perintah berhenti diterima, tapi server masih merespons setelah 6 detik. Tunggu sebentar lagi, atau hentikan manual memakai panduan di bawah.", true);
   }
 }
 $("#confirmClose").onclick = () => $("#confirmDlg").close();
@@ -885,15 +1070,26 @@ $("#confirmExec").onclick = async () => {
 };
 $("#killBtn").onclick = () => openConfirm("kill");
 $("#shutdownBtn").onclick = () => openConfirm("stop");
-$("#clearApprBtn").onclick = async () => {
-  if (!confirm("Bersihkan kartu Persetujuan?\n\n- Semua persetujuan yang menunggu akan DITOLAK (aksi agent terkait gagal)\n- Permintaan OAuth pending ditolak\n- Client dinamis terdaftar beserta tokennya dihapus")) return;
-  await api("/api/approvals/clear", { method: "POST", body: "{}" }).catch(() => {});
-  await api("/api/oauth/pending/clear", { method: "POST", body: "{}" }).catch(() => {});
-  await api("/api/oauth/clients/clear", { method: "POST", body: "{}" }).catch(() => {});
-  refreshSide();
-};
-$("#copyUrlBtn").onclick = () => navigator.clipboard?.writeText(conn.publicMcpUrl || conn.localMcpUrl || "");
-$("#copyTokBtn").onclick = () => navigator.clipboard?.writeText(conn.token || "");
+$("#clearApprBtn").onclick = () => openModal({
+  icon: "!",
+  title: "Bersihkan kartu Persetujuan?",
+  sub: "Tindakan ini membatalkan seluruh antrean yang menunggu keputusan Anda.",
+  bullets: [
+    "Semua persetujuan yang menunggu akan DITOLAK (aksi agent terkait gagal).",
+    "Permintaan OAuth pending ditolak.",
+    "Client dinamis terdaftar beserta tokennya dihapus.",
+  ],
+  okText: "Bersihkan sekarang",
+  okClass: "btn danger",
+  onConfirm: async () => {
+    await api("/api/approvals/clear", { method: "POST", body: "{}" }).catch(() => {});
+    await api("/api/oauth/pending/clear", { method: "POST", body: "{}" }).catch(() => {});
+    await api("/api/oauth/clients/clear", { method: "POST", body: "{}" }).catch(() => {});
+    refreshSide();
+  },
+});
+$("#copyUrlBtn").onclick = (e) => copyWithFeedback(e.currentTarget, conn.publicMcpUrl || conn.localMcpUrl || "", "Salin URL");
+$("#copyTokBtn").onclick = (e) => copyWithFeedback(e.currentTarget, conn.token || "", "Salin token");
 $("#testBtn").onclick = async () => {
   const out = $("#testOut");
   out.textContent = "Testing…";
@@ -950,14 +1146,20 @@ $("#tunnelPill").title = "Hubungkan chat ke project";
 $("#connectClose").onclick = () => $("#connectDlg").close();
 $("#connectBrowse").onclick = async () => {
   const b = $("#connectBrowse");
+  const msg = $("#connectBrowseMsg");
   const old = b.textContent;
   b.disabled = true;
   b.textContent = "Memilih…";
+  if (msg) { msg.hidden = true; msg.textContent = ""; }
   try {
-    const r = await api("/api/fs/pick-folder");
+    const init = $("#connectRoot").value.trim();
+    const qs = init ? "?initial=" + encodeURIComponent(init) : "";
+    const r = await api("/api/fs/pick-folder" + qs);
     if (r.path) $("#connectRoot").value = r.path;
   } catch (e) {
-    $("#connectOut").textContent = "Dialog folder tidak tersedia: " + String(e.message || e.error || JSON.stringify(e)) + " — ketik path manual.";
+    const txt = "Dialog folder tidak tersedia: " + String(e.message || e.error || JSON.stringify(e)) + " — ketik path manual.";
+    if (msg) { msg.textContent = txt; msg.hidden = false; }
+    $("#connectOut").textContent = txt;
   } finally {
     b.disabled = false;
     b.textContent = old;
@@ -971,8 +1173,8 @@ document.querySelectorAll(".platform-tabs .tab").forEach((t) => {
     renderPlatform();
   };
 });
-$("#connectCopyUrl").onclick = () => navigator.clipboard?.writeText(conn.publicMcpUrl || conn.localMcpUrl || "");
-$("#connectCopyToken").onclick = () => navigator.clipboard?.writeText(conn.token || "");
+$("#connectCopyUrl").onclick = (e) => copyWithFeedback(e.currentTarget, conn.publicMcpUrl || conn.localMcpUrl || "", "Salin");
+$("#connectCopyToken").onclick = (e) => copyWithFeedback(e.currentTarget, conn.token || "", "Salin token");
 $("#connectTest").onclick = async () => {
   const o = $("#connectOut");
   o.textContent = "Menguji…";
