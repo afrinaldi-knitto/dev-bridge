@@ -24,6 +24,11 @@ export interface CheckpointManifest {
   fullSnapshot?: boolean;
   /** File yang sengaja tidak disalin saat snapshot karena melebihi batas ukuran. */
   skippedLarge?: string[];
+  /** Metadata workplan & lapis checkpoint (opsional, kompatibel mundur). */
+  taskId?: string;
+  stepId?: string;
+  kind?: "session" | "baseline" | "milestone" | "freeze" | "manual";
+  label?: string;
 }
 
 /** Direktori yang tidak pernah ikut snapshot/sweep (artefak besar & status server sendiri). */
@@ -75,6 +80,7 @@ function assertSafeTrashRel(rel: unknown): string {
 export class CheckpointStore {
   private sessionId: string | null = null;
   private lastMutationAt = 0;
+  private taskCheckpoints = new Map<string, string>();
   constructor(private root: string, private maxTotalBytes = 2 * 1024 * 1024 * 1024) {}
 
   /** Antrean serial: read-modify-write manifest tidak pernah berjalan bersamaan. */
@@ -110,6 +116,10 @@ export class CheckpointStore {
     m.created = m.created.map((r) => assertSafeRel(r, "created"));
     m.deleted = m.deleted.map((d) => ({ rel: assertSafeRel(d?.rel, "deleted"), trash: assertSafeTrashRel(d?.trash) }));
     if (m.skippedLarge) m.skippedLarge = m.skippedLarge.map((r) => assertSafeRel(r, "skippedLarge"));
+    if (m.taskId !== undefined && (typeof m.taskId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(m.taskId))) delete m.taskId;
+    if (m.stepId !== undefined && (typeof m.stepId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(m.stepId))) delete m.stepId;
+    if (m.kind !== undefined && !["session", "baseline", "milestone", "freeze", "manual"].includes(m.kind)) delete m.kind;
+    if (m.label !== undefined && typeof m.label !== "string") delete m.label;
     return m;
   }
 
@@ -195,6 +205,117 @@ export class CheckpointStore {
       await this.writeManifest(m);
     }
     return m.id;
+  }
+
+  /**
+   * Checkpoint inkremental terikat workplan (satu checkpoint per taskId):
+   * menyimpan isi asli setiap file SEBELUM mutasi pertama dalam tugas itu,
+   * tanpa terpecah setiap 30 detik. Aman bila chat terputus di tengah tugas.
+   */
+  async ensureTaskCheckpoint(taskId: string, stepId: string | undefined, relPosix: string, absPath: string): Promise<string> {
+    return this.serial(() => this.ensureTaskCheckpointLocked(taskId, stepId, relPosix, absPath));
+  }
+
+  private async ensureTaskCheckpointLocked(taskId: string, stepId: string | undefined, relPosix: string, absPath: string): Promise<string> {
+    if (!relPosix || relPosix === ".") return this.createManualLocked();
+    assertSafeRel(relPosix);
+    const safeTaskId = /^[A-Za-z0-9_-]{1,64}$/.test(taskId) ? taskId : undefined;
+    const safeStepId = stepId && /^[A-Za-z0-9_-]{1,64}$/.test(stepId) ? stepId : undefined;
+    let id = safeTaskId ? this.taskCheckpoints.get(safeTaskId) : undefined;
+    let m: CheckpointManifest | null = null;
+    if (id) {
+      try { m = await this.readManifest(id); } catch { m = null; id = undefined; }
+    }
+    if (!id || !m) {
+      id = `${this.newId()}-t`;
+      m = {
+        id,
+        createdAt: new Date().toISOString(),
+        backups: [],
+        created: [],
+        deleted: [],
+        kind: "session",
+        taskId: safeTaskId,
+        stepId: safeStepId,
+        label: safeTaskId ? `Backup inkremental task ${safeTaskId.slice(0, 8)}` : undefined,
+      };
+      await this.writeManifest(m);
+      if (safeTaskId) this.taskCheckpoints.set(safeTaskId, id);
+    }
+    // Selaraskan sessionId agar noteCreated/noteDeleted ikut tercatat ke checkpoint task ini.
+    this.sessionId = m.id;
+    this.lastMutationAt = Date.now();
+    let st: Awaited<ReturnType<typeof stat>> | null = null;
+    try { st = await stat(absPath); } catch { st = null; }
+    if (st?.isDirectory()) {
+      await this.backupDirectory(m.id, relPosix, absPath, m.backups);
+      await this.writeManifest(m);
+    } else if (st?.isFile()) {
+      if (!m.backups.includes(relPosix) && (await this.copyIntoBackup(m.id, relPosix, absPath))) {
+        m.backups.push(relPosix);
+        await this.writeManifest(m);
+      }
+    } else if (!m.created.includes(relPosix) && !m.backups.includes(relPosix)) {
+      m.created.push(relPosix);
+      await this.writeManifest(m);
+    }
+    return m.id;
+  }
+
+  /**
+   * Backup delta daftar file spesifik (dipakai untuk:
+   * - baseline file dirty di repo Git sebelum begin_task mulai
+   * - milestone hijau saat step workplan selesai
+   * - snapshot freeze saat idle/shutdown/project_switch).
+   */
+  async backupFileList(
+    relPaths: string[],
+    meta: { taskId?: string; stepId?: string; kind: "baseline" | "milestone" | "freeze"; label?: string },
+  ): Promise<{ id: string; files: number; skippedLarge: string[] }> {
+    return this.serial(() => this.backupFileListLocked(relPaths, meta));
+  }
+
+  private async backupFileListLocked(
+    relPaths: string[],
+    meta: { taskId?: string; stepId?: string; kind: "baseline" | "milestone" | "freeze"; label?: string },
+  ): Promise<{ id: string; files: number; skippedLarge: string[] }> {
+    const unique = [...new Set(relPaths.filter((r) => typeof r === "string" && r && r !== "."))];
+    const id = `${this.newId()}-${meta.kind[0]}`;
+    const m: CheckpointManifest = {
+      id,
+      createdAt: new Date().toISOString(),
+      backups: [],
+      created: [],
+      deleted: [],
+      kind: meta.kind,
+      taskId: meta.taskId && /^[A-Za-z0-9_-]{1,64}$/.test(meta.taskId) ? meta.taskId : undefined,
+      stepId: meta.stepId && /^[A-Za-z0-9_-]{1,64}$/.test(meta.stepId) ? meta.stepId : undefined,
+      label: meta.label ? meta.label.slice(0, 120) : undefined,
+    };
+    const skippedLarge: string[] = [];
+    let totalBytes = 0;
+    for (const rel of unique) {
+      let safeRel: string;
+      try { safeRel = assertSafeRel(rel); } catch { continue; }
+      const segs = safeRel.split("/");
+      if (segs.some((s) => HARD_SKIP_DIRS.has(s))) continue;
+      let abs: string;
+      try { abs = (await resolveSafeDetailed(this.root, safeRel, [])).abs; } catch { continue; }
+      const st = await stat(abs).catch(() => null);
+      if (!st?.isFile()) continue;
+      if (st.size > MAX_FILE_BYTES || totalBytes + st.size > MAX_TOTAL_BYTES) {
+        skippedLarge.push(safeRel);
+        continue;
+      }
+      if (await this.copyIntoBackup(id, safeRel, abs)) {
+        m.backups.push(safeRel);
+        totalBytes += st.size;
+      }
+    }
+    if (skippedLarge.length) m.skippedLarge = skippedLarge;
+    await this.writeManifest(m);
+    await this.pruneLocked().catch(() => {});
+    return { id, files: m.backups.length, skippedLarge };
   }
 
   /** Catat file yang baru dibuat sebagai hasil operasi (mis. tujuan move_path). */

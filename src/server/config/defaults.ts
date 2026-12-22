@@ -47,6 +47,8 @@ export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   run_command: "allow",
   run_shell: "allow",
   begin_task: "allow",
+  update_workplan: "allow",
+  resume_task: "allow",
   end_task: "allow",
   verify_project: "allow",
   get_skill: "allow",

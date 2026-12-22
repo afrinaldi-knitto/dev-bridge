@@ -434,6 +434,9 @@ describe("e2e: lapis SOP 1-5", () => {
     // Ponytail (reuse-first) selalu aktif lewat instructions.
     expect(init.json.result.instructions).toContain("Ponytail (reuse-first");
     expect(init.json.result.instructions).toContain("JANGAN tambah dependensi");
+    expect(init.json.result.instructions).toContain("Ponytail adalah KEBIJAKAN DEFAULT untuk SEMUA tugas coding");
+    expect(init.json.result.instructions).toContain("reuse ladder");
+    expect(init.json.result.instructions).toContain("Hemat konteks");
     const names = (await rpc("tools/list", {})).json.result.tools.map((t: any) => t.name);
     for (const n of ["begin_task", "end_task", "verify_project", "get_skill", "review_changes", "audit_project"]) expect(names).toContain(n);
   });

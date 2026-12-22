@@ -119,7 +119,7 @@ Server menyediakan skill `ponytail` bawaan (adaptasi sadar-tool DevBridge dari
 [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), MIT)
 yang selalu muncul di katalog `get_project_context` dan bisa dimuat lewat
 `get_skill {name: "ponytail"}` walau project belum punya file-nya. Ringkasan
-ladder reuse-first-nya juga selalu aktif di `SERVER_INSTRUCTIONS`. Padanan
+ladder reuse-first-nya juga selalu aktif di `SERVER_INSTRUCTIONS` sebagai kebijakan default untuk semua tugas coding; memuat skill hanya diperlukan untuk detail level dan checklist, bukan untuk mengaktifkan prinsipnya. Kebijakan permanen ini mencakup pemetaan scope, reuse ladder, diff minimal yang lengkap, pengujian berbasis risiko, review bug/keamanan/performa, pencatatan shortcut `shortcut:`, dan efisiensi konteks. Padanan
 perintah review Ponytail untuk chat web adalah tool `review_changes` dan
 `audit_project` (bukti dikumpulkan server-side, penilaian tetap oleh model
 chat). Template file-nya: [`examples/skills/ponytail/`](../examples/skills/ponytail/).

@@ -30,14 +30,21 @@ export async function startDevBridge(opts: {
   const port = opts.port ?? 7777;
   // Kanonikalisasi root (realpath) sejak awal: path pendek Windows 8.3 vs path
   // panjang membuat relative-path watcher/tree/search rusak bila tidak disamakan.
-  const { realpath } = await import("node:fs/promises");
+  const { realpath, readFile } = await import("node:fs/promises");
+  const path = await import("node:path");
   const root = await realpath(opts.root).catch(() => opts.root);
+  let projectName = path.basename(root);
+  try {
+    const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+    if (typeof pkg?.name === "string" && pkg.name.trim()) projectName = pkg.name.trim();
+  } catch { /* project non-node */ }
   const projectConfig = await loadProjectConfig(root);
   const defaults = await defaultTasks(root);
   projectConfig.tasks = { ...defaults, ...projectConfig.tasks };
   const token = await loadOrCreateToken();
   const launchKey = opts.launchKey ?? randomBytes(24).toString("base64url");
-  const ctx = createContext({ root, config: projectConfig, token, port });
+  const ctx = createContext({ root, config: projectConfig, token, port, projectName });
+  await ctx.workplans.load().catch(() => {});
   const app = createApp(ctx, { launchKey });
   let server: Server = createServer(app);
   // Retry singkat bila port masih dipegang proses lama (restart dari UI):
@@ -90,6 +97,13 @@ export async function startDevBridge(opts: {
     close: async () => {
       // Tiap langkah diisolasi: satu kegagalan tidak boleh membatalkan langkah lain
       // (dan tidak boleh membuat pemanggil melewatkan process.exit).
+      try {
+        await Promise.race([
+          ctx.freezeWorkplan(ctx.shutdownReason ?? "server_shutdown"),
+          new Promise((r) => setTimeout(r, 3000).unref?.()),
+        ]);
+      } catch { /* abaikan */ }
+      try { ctx.workplans.dispose(); } catch { /* abaikan */ }
       try { ctx.tunnel.stop(); } catch { /* abaikan */ }
       try { ctx.tasks.cancelAll(); } catch { /* abaikan */ }
       try {

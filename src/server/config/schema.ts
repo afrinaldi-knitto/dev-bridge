@@ -49,12 +49,24 @@ export const VerifyConfigSchema = z.object({
 });
 export type VerifyConfig = z.infer<typeof VerifyConfigSchema>;
 
+export const WorkplanConfigSchema = z.object({
+  // Batas idle tanpa aktivitas MCP sebelum workplan aktif dibekukan otomatis ke status interrupted.
+  idleFreezeMinutes: z.number().int().min(1).max(120).default(5),
+  // Backup file inkremental otomatis terikat taskId saat ada workplan aktif.
+  autoBackupOnActiveTask: z.boolean().default(true),
+  // Maksimal entri riwayat workplan per project.
+  maxHistory: z.number().int().min(1).max(100).default(20),
+});
+export type WorkplanConfig = z.infer<typeof WorkplanConfigSchema>;
+
 export const ProjectConfigSchema = z.object({
   // false (default): edit LANGSUNG ke file sasaran, tanpa backup otomatis.
   // true: backup per-file ke .devbridge/backups sebelum mutasi pertama per sesi.
   autoCheckpoint: z.boolean().optional(),
   // true (default): server otomatis menjalankan verify quick (ter-debounce) setelah batch edit agent.
   autoVerify: z.boolean().optional(),
+  // Pengaturan workplan & handoff per-project (<root>/.devbridge/workplan/).
+  workplan: WorkplanConfigSchema.optional(),
   // Profil keamanan perintah bebas: safe (ketat) / dev (default, risky=ask) / full (percaya penuh).
   securityProfile: SecurityProfile.optional(),
   // Profil verifikasi deterministik untuk tool verify_project (quick/full/smoke).

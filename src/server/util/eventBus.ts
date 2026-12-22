@@ -16,6 +16,7 @@ export type BusEvent =
   | { type: "activity"; entry: unknown }
   | { type: "tunnel.status"; status: string; url?: string }
   | { type: "checkpoint.created"; id: string }
+  | { type: "workplan.updated"; projectId: string; status: string | null }
   | { type: "killswitch"; on: boolean };
 
 export class EventBus extends EventEmitter {

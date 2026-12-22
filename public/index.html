@@ -120,6 +120,34 @@
   #approvalsScroll { max-height:240px; }
   #activity { max-height:180px; }
   #checkpoints { max-height:200px; }
+  .wp-proj { font-size:9px; font-weight:600; color:#C9D1D9; background:#0F1522; border:1px solid var(--line); border-radius:999px; padding:1px 7px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wp-badge { font-size:9px; font-weight:700; border-radius:999px; padding:1px 7px; white-space:nowrap; background:#1B2434; color:var(--mut); }
+  .wp-badge.in_progress { background:var(--acc-bg); color:var(--acc); }
+  .wp-badge.interrupted { background:var(--bad-bg); color:var(--bad-t); }
+  .wp-badge.paused { background:rgba(210,153,34,.16); color:var(--warn); }
+  .wp-badge.completed { background:var(--ok-bg); color:var(--ok-t); }
+  .wp-title { font-size:11px; font-weight:600; color:var(--text); line-height:1.4; }
+  .wp-goal { font-size:10px; color:var(--mut); line-height:1.4; }
+  .wp-prog-row { display:flex; align-items:center; justify-content:space-between; font-size:10px; color:var(--mut); margin-top:2px; }
+  .wp-bar { height:4px; border-radius:999px; background:#0E1420; overflow:hidden; margin-top:3px; }
+  .wp-bar-fill { height:100%; background:var(--acc); border-radius:999px; transition:width .2s ease; }
+  .wp-bar-fill.done { background:var(--ok-t); }
+  .wp-bar-fill.interrupted { background:var(--bad-t); }
+  .wp-bar-fill.paused { background:var(--warn); }
+  .wp-steps { display:flex; flex-direction:column; gap:4px; max-height:190px; margin-top:4px; }
+  .wp-step { display:flex; gap:6px; align-items:flex-start; font-size:10px; line-height:1.4; padding:4px 6px; border-radius:6px; background:#0F1522; border:1px solid transparent; }
+  .wp-step.in_progress { border-color:rgba(91,141,239,.45); background:var(--acc-bg); }
+  .wp-step.blocked { border-color:rgba(248,81,73,.4); background:var(--bad-bg); }
+  .wp-step-ic { flex:none; width:12px; text-align:center; font-weight:700; }
+  .wp-step-ic.done { color:var(--ok-t); } .wp-step-ic.in_progress { color:var(--acc); } .wp-step-ic.blocked { color:var(--bad-t); } .wp-step-ic.pending, .wp-step-ic.skipped { color:var(--faint); }
+  .wp-step-body { flex:1; min-width:0; }
+  .wp-step-title { color:#C9D1D9; word-break:break-word; }
+  .wp-step.done .wp-step-title, .wp-step.skipped .wp-step-title { color:var(--mut); }
+  .wp-step-note { color:var(--mut); font-size:9px; margin-top:1px; word-break:break-word; }
+  .wp-next { font-size:10px; line-height:1.45; color:#C9D1D9; background:#0F1522; border-left:2px solid var(--acc); padding:5px 8px; border-radius:0 6px 6px 0; word-break:break-word; }
+  .wp-meta { font-size:9px; color:var(--faint); line-height:1.5; }
+  .wp-hist-item { padding:4px 0; border-top:1px solid var(--line); font-size:10px; line-height:1.4; color:#C9D1D9; }
+  .wp-hist-item:first-child { border-top:0; }
   .confirm-icon.ok { background:var(--ok-bg); color:var(--ok-t); }
   .empty { color:var(--faint); font-size:11px; }
 
@@ -278,6 +306,12 @@
         <div class="card-title" id="oauthTitle" style="margin-top:6px" hidden>OAuth Gemini <span class="count" id="oauthCount"></span></div>
         <div id="oauthPending" class="empty">Tidak ada permintaan koneksi.</div>
       </div>
+    </section>
+
+    <section class="card" id="workplanCard">
+      <div class="card-title">Workplan <span class="wp-proj" id="wpProject"></span><span class="spacer"></span><span class="wp-badge" id="wpStatus">Kosong</span></div>
+      <div id="workplanBody" class="small muted">Memuat…</div>
+      <div class="muted small">Read-only — hanya diperbarui oleh agent.</div>
     </section>
 
     <section class="card">
@@ -776,9 +810,97 @@ async function renderConnection() {
     // loadProject cukup dipanggil saat inisialisasi dan saat event SSE killswitch.
   } catch (e) {}
 }
+async function renderWorkplan() {
+  try {
+    const wp = await api("/api/workplan");
+    const projEl = $("#wpProject");
+    const stEl = $("#wpStatus");
+    const body = $("#workplanBody");
+    if (!projEl || !stEl || !body) return;
+    projEl.textContent = wp.projectName || "";
+    projEl.title = wp.root || "";
+    const statusMap = {
+      in_progress: ["Berjalan", "in_progress"],
+      paused: ["Dijeda", "paused"],
+      interrupted: ["Terhenti", "interrupted"],
+      completed: ["Selesai", "completed"],
+      aborted: ["Dibatalkan", ""],
+    };
+    const hist = Array.isArray(wp.history) ? wp.history : [];
+    const histHtml = hist.length
+      ? `<details style="margin-top:4px"><summary>Riwayat project ini (${hist.length})</summary><div style="margin-top:4px">${hist.map((h) => {
+          const doneC = (h.steps || []).filter((s) => s.status === "done" || s.status === "skipped").length;
+          const totC = (h.steps || []).length;
+          const lbl = (statusMap[h.status] || [h.status])[0];
+          return `<div class="wp-hist-item"><div><b>${esc(h.label)}</b></div><div class="faint">${esc(lbl)}${totC ? ` · ${doneC}/${totC} step` : ""} · ${esc(ago(h.endedAt || h.updatedAt))}</div></div>`;
+        }).join("")}</div></details>`
+      : "";
+    const a = wp.active;
+    if (!a) {
+      stEl.textContent = "Kosong";
+      stEl.className = "wp-badge";
+      body.className = "small";
+      body.style.display = "";
+      body.style.flexDirection = "";
+      body.style.gap = "";
+      body.innerHTML = `<div class="empty">Belum ada workplan aktif untuk project ini.</div>${histHtml}`;
+      return;
+    }
+    const [stLabel, stCls] = statusMap[a.status] || [a.status, ""];
+    stEl.textContent = stLabel;
+    stEl.className = "wp-badge " + stCls;
+    const steps = Array.isArray(a.steps) ? a.steps : [];
+    const done = steps.filter((s) => s.status === "done" || s.status === "skipped").length;
+    const pct = steps.length ? Math.round((done / steps.length) * 100) : (a.status === "completed" ? 100 : 0);
+    const glyph = (s) => s === "done" ? "✓" : s === "in_progress" ? "●" : s === "blocked" ? "!" : s === "skipped" ? "–" : "○";
+    const stepsHtml = steps.length
+      ? `<div class="wp-prog-row"><span>${done}/${steps.length} step selesai</span><span>${pct}%</span></div>
+         <div class="wp-bar"><div class="wp-bar-fill ${esc(stCls)}" style="width:${pct}%"></div></div>
+         <div class="wp-steps card-scroll">${steps.map((s) => `
+           <div class="wp-step ${esc(s.status)}">
+             <span class="wp-step-ic ${esc(s.status)}">${glyph(s.status)}</span>
+             <div class="wp-step-body">
+               <div class="wp-step-title">${esc(s.title)}</div>
+               ${s.note ? `<div class="wp-step-note">${esc(s.note)}</div>` : ""}
+             </div>
+           </div>`).join("")}</div>`
+      : "";
+    const goalHtml = a.goal && a.goal !== a.label ? `<div class="wp-goal">${esc(a.goal)}</div>` : "";
+    const nextHtml = a.nextAction ? `<div class="wp-next"><b>Berikutnya:</b> ${esc(a.nextAction)}</div>` : "";
+    const decs = Array.isArray(a.decisions) ? a.decisions : [];
+    const decHtml = decs.length
+      ? `<details style="margin-top:2px"><summary>Keputusan (${decs.length})</summary><ul style="margin:4px 0 0;padding-left:16px;color:#C9D1D9;font-size:10px;line-height:1.5">${decs.map((d) => `<li>${esc(d)}</li>`).join("")}</ul></details>`
+      : "";
+    const verifyTxt = a.lastVerify ? (a.lastVerify.ok ? "verify ok" : "verify gagal") : "verify belum";
+    const reasonTxt = a.freezeReason ? ` · ${esc(a.freezeReason)}` : "";
+    const handoffTxt = a.handoffCount > 0 ? ` · handoff ke-${a.handoffCount}` : "";
+    const metaHtml = `<div class="wp-meta">aktif ${esc(ago(a.lastActivityAt))} · ${(a.touchedFiles || []).length} file · ${esc(verifyTxt)}${handoffTxt}${reasonTxt}</div>`;
+    const promptText = [
+      `Lanjutkan workplan DevBridge untuk project "${wp.projectName}" (task_id: ${a.id}).`,
+      `Panggil tool \`resume_task\` terlebih dulu untuk membaca progres langkah, keputusan sebelumnya, diff terkini, dan checkpoint terakhir.`,
+      `Verifikasi kondisi langkah yang sedang berjalan lalu lanjutkan hingga selesai dan tutup dengan \`end_task\`.`,
+    ].join("\n");
+    body.className = "small";
+    body.style.display = "flex";
+    body.style.flexDirection = "column";
+    body.style.gap = "5px";
+    body.innerHTML = `
+      <div class="wp-title">${esc(a.label)}</div>
+      ${goalHtml}
+      ${stepsHtml}
+      ${nextHtml}
+      ${decHtml}
+      ${metaHtml}
+      <div class="btn-row"><button type="button" id="wpCopyHandoffBtn" class="btn sm">Salin Prompt Handoff</button></div>
+      ${histHtml}`;
+    const btn = $("#wpCopyHandoffBtn");
+    if (btn) btn.onclick = () => copyWithFeedback(btn, promptText, "Salin Prompt Handoff");
+  } catch (e) {}
+}
 async function refreshSide() {
   try { renderApprovals(await api("/api/approvals")); } catch (e) {}
   await renderOauthPending();
+  await renderWorkplan();
   await renderCheckpoints();
   await renderActivity();
   await renderConnection();
@@ -1215,6 +1337,7 @@ try {
       if (e.path === selectedPath) loadDiff(e.path);
     }
     if (e.type === "agent.status") renderAgentStatus(e.status);
+    if (e.type === "workplan.updated") renderWorkplan();
     if (e.type === "task.started") {
       upsertJob(e.jobId, { name: e.task || "Task", cmd: e.task || "", status: "running", startedAt: Date.now() });
       renderTasks(); renderTerminal();

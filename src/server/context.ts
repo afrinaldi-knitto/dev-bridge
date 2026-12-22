@@ -19,6 +19,8 @@ import { ChangeService } from "./core/changes.js";
 import { VaultStore } from "./core/vault.js";
 import { refreshFreshPath } from "./core/commandEnv.js";
 import { runVerifyLevel } from "./core/verify.js";
+import { projectIdOf, WorkplanStore, type FreezeReason, type Workplan } from "./core/workplan.js";
+import { gitDiffStat } from "./core/projectInfo.js";
 
 /** Status auto-verify server-side pasca-edit (dijadwalkan dari event file.changed agent/ui). */
 export interface AutoVerifyState {
@@ -45,6 +47,8 @@ export interface TaskSession {
 
 export interface Ctx {
   root: string;
+  projectId: string;
+  projectName: string;
   config: ProjectConfig;
   token: string;
   port: number;
@@ -58,12 +62,16 @@ export interface Ctx {
   oauth: OAuthService;
   agentStatus: AgentStatusService;
   changes: ChangeService;
-  taskSessions: Map<string, TaskSession>;
+  workplans: WorkplanStore;
   vault: VaultStore;
   autoVerify: AutoVerifyState;
   watcher?: FSWatcher;
   /** Stamp (mtime:ukuran) terakhir devbridge.config.json yang sudah dimuat — untuk live-reload task. */
   configStamp?: string;
+  /** Alasan shutdown (untuk auto-freeze workplan yang akurat: server_shutdown vs project_switch). */
+  shutdownReason?: "server_shutdown" | "project_switch";
+  /** Bekukan workplan aktif beserta diffStat & checkpoint delta freeze. */
+  freezeWorkplan: (reason: FreezeReason) => Promise<Workplan | null>;
   /** Dipanggil endpoint shutdown UI. Default: close() saja; CLI menimpanya dengan close()+exit. */
   onShutdownRequest?: () => void;
 }
@@ -83,9 +91,11 @@ async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } =
   Object.assign(ctx.config.limits, cfg.limits); // in-place: FileService memakai objek limits yang sama
   ctx.config.autoCheckpoint = cfg.autoCheckpoint ?? false;
   ctx.config.autoVerify = cfg.autoVerify ?? true;
+  ctx.config.workplan = cfg.workplan;
   ctx.config.verify = cfg.verify;
   ctx.config.allowSecretPath = cfg.allowSecretPath ?? true;
   ctx.config.denylist = cfg.denylist;
+  ctx.workplans.applyConfig(cfg.workplan);
   if (opts.reloadSecurity) {
     ctx.config.securityProfile = cfg.securityProfile ?? "dev";
     ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
@@ -223,17 +233,22 @@ export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "as
   return ctx.policy.all();
 }
 
-export function createContext(opts: { root: string; config: ProjectConfig; token: string; port: number }): Ctx {
+export function createContext(opts: { root: string; config: ProjectConfig; token: string; port: number; projectName?: string }): Ctx {
+  const projectId = projectIdOf(opts.root);
+  const projectName = opts.projectName || path.basename(opts.root);
   const bus = new EventBus();
   const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
   const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus);
   const activity = new ActivityLog(opts.root, bus);
+  const workplans = new WorkplanStore(opts.root, bus, { projectName, config: opts.config.workplan });
   const files = new FileService(opts.root, {
     limits: opts.config.limits,
     denylist: opts.config.denylist ?? [],
     checkpoints,
     bus,
     autoCheckpoint: opts.config.autoCheckpoint ?? false,
+    activeTask: () => workplans.activeTarget(),
+    autoBackupOnActiveTask: () => workplans.autoBackupOnActiveTask,
   });
   const vault = new VaultStore();
   const tasks = new TaskRunner(opts.root, opts.config.tasks, bus, opts.config.limits.maxOutputBytes, (spec) => vault.resolveEnv(spec));
@@ -244,7 +259,29 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
   });
   const agentStatus = new AgentStatusService(bus);
   const changes = new ChangeService(opts.root, opts.config.denylist ?? []);
-  const taskSessions = new Map<string, TaskSession>();
+
+  const freezeWorkplan = async (reason: FreezeReason): Promise<Workplan | null> => {
+    const cur = workplans.getActive();
+    if (!cur || cur.status === "completed" || cur.status === "aborted") return null;
+    let diffStat: string | null = null;
+    try { diffStat = await gitDiffStat(opts.root); } catch { diffStat = null; }
+    let freezeCheckpointId: string | null = null;
+    if (cur.touchedFiles.length > 0) {
+      try {
+        const snap = await checkpoints.backupFileList(cur.touchedFiles, {
+          taskId: cur.id,
+          kind: "freeze",
+          label: `Freeze (${reason}): ${cur.label}`,
+        });
+        if (snap.files > 0) {
+          freezeCheckpointId = snap.id;
+          bus.emitEvent({ type: "checkpoint.created", id: snap.id });
+        }
+      } catch { /* best-effort */ }
+    }
+    return workplans.freeze(reason, { diffStat, checkpointId: freezeCheckpointId });
+  };
+  workplans.setOnIdleFreeze(() => { void freezeWorkplan("idle_timeout").catch(() => {}); });
 
   // Auto-verify server-side: setelah batch edit agent/UI, verify quick dijadwalkan
   // otomatis (debounce) — "tidak broken" tidak lagi bergantung ingatan model.
@@ -272,7 +309,9 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
         autoVerify.updatedAt = new Date().toISOString();
         autoVerify.note = r.note;
         if (r.configured) {
-          activity.record({ source: "system", tool: "verify.auto", argsSummary: `quick ok=${r.ok} steps=${r.steps.map((s) => `${s.label}:${s.status}`).join(",")}`.slice(0, 200), ok: r.ok, durationMs: Date.now() - t0 });
+          const summary = r.steps.map((s) => `${s.label}:${s.status}`).join(",");
+          workplans.recordVerify("quick (auto)", r.ok, summary);
+          activity.record({ source: "system", tool: "verify.auto", argsSummary: `quick ok=${r.ok} steps=${summary}`.slice(0, 200), ok: r.ok, durationMs: Date.now() - t0 });
         }
       } catch (e) {
         autoVerify.status = "failed";
@@ -298,17 +337,15 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
     },
   };
 
-  // Lacak file yang tersentuh agent/UI untuk sesi begin_task + jadwalkan auto-verify.
+  // Lacak file yang tersentuh agent/UI untuk workplan aktif + jadwalkan auto-verify.
   bus.subscribe((e) => {
     if (e.type !== "file.changed" || (e.source !== "agent" && e.source !== "ui")) return;
-    for (const s of taskSessions.values()) {
-      if (!s.touchedFiles.includes(e.path)) s.touchedFiles.push(e.path);
-    }
+    workplans.recordFileChanged(e.path);
     scheduleAutoVerify();
   });
   // Retensi checkpoint/trash + token OAuth kedaluwarsa dibersihkan saat startup (best-effort).
   void checkpoints.prune().catch(() => {});
   void refreshFreshPath().catch(() => {}); // panaskan cache PATH registry tanpa memblokir startup
   oauth.prune();
-  return { root: opts.root, config: opts.config, token: opts.token, port: opts.port, bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, changes, taskSessions, vault, autoVerify };
+  return { root: opts.root, projectId, projectName, config: opts.config, token: opts.token, port: opts.port, bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, changes, workplans, vault, autoVerify, freezeWorkplan };
 }

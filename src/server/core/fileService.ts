@@ -102,10 +102,22 @@ export class FileService {
     // menyalin backup dulu. Backup server-side sendiri nol token (isinya tidak
     // pernah dikirim ke LLM), tetapi mode langsung menghilangkan langkah perantara
     // dan id checkpoint dari respons. Nyalakan true bila ingin rollback otomatis.
-    private opts: { limits: Limits; denylist: string[]; checkpoints: CheckpointStore; bus: EventBus; autoCheckpoint?: boolean },
+    private opts: {
+      limits: Limits;
+      denylist: string[];
+      checkpoints: CheckpointStore;
+      bus: EventBus;
+      autoCheckpoint?: boolean;
+      activeTask?: () => { id: string; stepId?: string } | null;
+      autoBackupOnActiveTask?: () => boolean;
+    },
   ) {}
-  /** Backup hanya bila autoCheckpoint aktif; selain itu edit langsung, checkpointId=null. */
+  /** Backup saat ada workplan aktif (terikat taskId) atau bila autoCheckpoint aktif. */
   private async maybeCheckpoint(rel: string, abs: string): Promise<string | null> {
+    const active = this.opts.activeTask?.();
+    if (active && (this.opts.autoBackupOnActiveTask?.() ?? true)) {
+      return this.opts.checkpoints.ensureTaskCheckpoint(active.id, active.stepId, rel, abs);
+    }
     if (!this.opts.autoCheckpoint) return null;
     return this.opts.checkpoints.ensureSessionCheckpoint(rel, abs);
   }

@@ -28,6 +28,16 @@ perubahan tidak merusak project. UI lokal di `public/`, server di `src/server/`.
 - `public/index.html` bisa punya perubahan UI yang belum di-commit oleh
   pemilik — jangan overwrite tanpa melihat `git diff` dulu.
 
+## Prinsip kerja permanen: Ponytail
+- Berlaku sebagai default untuk setiap tugas coding, tanpa harus memanggil skill `ponytail`; skill hanya referensi detail.
+- Sebelum edit, petakan scope: implementasi, seluruh pemanggil, test, fixture, config, export, dan dampak pengguna.
+- Reuse-first: gunakan pola/helper project yang ada, lalu standard library/platform, lalu dependensi yang sudah terpasang; tambah kode/dependensi baru hanya bila benar-benar diperlukan.
+- Pilih diff terkecil yang lengkap. Jangan menambah abstraksi, wrapper, opsi, konfigurasi, atau kode "untuk nanti" yang tidak diminta.
+- Jangan mengorbankan validasi trust boundary, error handling pencegah kehilangan data, keamanan, atau aksesibilitas demi keringkasan.
+- Logika non-trivial/berisiko wajib memiliki test atau self-check yang dijalankan. Review diff untuk bug, keamanan, performa, dan test gap.
+- Shortcut yang disengaja harus diberi komentar `shortcut: <batas; pemicu review>` dan ditinjau saat audit.
+- Hemat konteks: baca hanya file relevan, gunakan ulang hasil yang masih valid, dan hindari analisis berulang.
+
 ## Konvensi
 - Bahasa kode, komentar, pesan error, dan dokumen: Indonesia.
 - Tool MCP baru: daftarkan di `buildServer.ts` dengan policy default di

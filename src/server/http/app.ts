@@ -174,6 +174,12 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   app.get("/api/activity", (req, res) => res.json({ entries: ctx.activity.list(Number(req.query.limit ?? 100)) }));
   app.get("/api/agent-status", (_req, res) => res.json(ctx.agentStatus.snapshot()));
 
+  // ---- Workplan & handoff per-project (READ-ONLY: hanya agent/lifecycle server yang boleh mengubah) ----
+  app.get("/api/workplan", ah(async (_req, res) => {
+    const snap = ctx.workplans.snapshot();
+    res.json({ ...snap, history: snap.history.slice(-5).reverse() });
+  }));
+
   // ---- Tunnel ----
   app.get("/api/tunnel", ah(async (_req, res) => res.json({ ...ctx.tunnel.info(), cloudflared: await cloudflaredVersion(), tokenMaskedHint: "Lihat token di log CLI / panel Connection (hanya pemilik mesin ini yang bisa membukanya)." })));
   app.post("/api/tunnel/start", ah(async (req, res) => {
@@ -331,6 +337,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
       return res.status(500).json({ error: "RELAUNCH_FAILED", message: "Proses DevBridge baru gagal start.", log: readFileSync(logFile, "utf8").slice(-2000) });
     }
     res.json({ ok: true, url: `http://127.0.0.1:${ctx.port}/?k=${launchKey}`, pid: child.pid, logFile });
+    ctx.shutdownReason = "project_switch";
     setTimeout(() => { try { ctx.onShutdownRequest?.(); } catch { /* abaikan */ } }, 400).unref?.();
   }));
 

@@ -37,6 +37,7 @@ export async function loadProjectConfig(root: string): Promise<ProjectConfig> {
   return {
     autoCheckpoint: p.autoCheckpoint ?? false,
     autoVerify: p.autoVerify ?? true,
+    workplan: p.workplan,
     securityProfile: p.securityProfile ?? "dev",
     verify: p.verify,
     oauthEnabled: p.oauthEnabled ?? true,

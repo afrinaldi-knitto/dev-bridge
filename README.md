@@ -176,7 +176,7 @@ Kelompok tool MCP:
 | Baca | `get_project_context`, `list_files`, `read_file`, `search`, `git_status`, `git_diff`, `get_activity_log` |
 | Mutasi file | `write_file`, `str_replace`, `make_dir`, `move_path`, `delete_path`, `git_checkpoint`, `git_restore` |
 | Eksekusi | `run_command` (argv, tanpa shell), `run_shell` (shell penuh, terkontrol klasifikasi risiko), `run_task`, `get_task_output`, `cancel_task`, `register_task` |
-| Siklus & verifikasi | `begin_task`, `end_task`, `verify_project` (profil quick/full/smoke), `get_skill`, `get_handoff`, `impact_analysis` |
+| Siklus & verifikasi | `begin_task`, `update_workplan`, `resume_task`, `end_task`, `verify_project` (profil quick/full/smoke), `get_skill`, `get_handoff`, `impact_analysis` |
 | Status agent | `set_agent_status` (label fase yang tampil di UI) |
 | Biner | `write_binary_file`, `begin_binary_upload` → `append_binary_chunk` → `commit_binary_upload`, `read_binary_file`, `get_file_info` |
 
@@ -269,7 +269,7 @@ DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|
 - Checkpoint penuh menghormati `.gitignore`, melewati artefak besar (`.venv`, folder render, file >128MB), dibatasi retensi (20 checkpoint terakhir, trash 30 hari), dan manifest-nya tervalidasi anti traversal.
 - Di Windows, perintah dicari lewat `PATH` registry terbaru + PATHEXT (`npm`/`npx` jalan tanpa shell) — tool yang baru di-install langsung terlihat tanpa restart manual.
 - Secret untuk task disimpan di **vault lokal** `~/.devbridge/vault.json` (0600, di luar project) dan hanya dirujuk sebagai `vault:NAMA` — nilai tidak pernah dikirim ke model chat, output tool, atau UI (API hanya mengekspos daftar nama kunci).
-- Setiap sesi tugas yang ditutup `end_task` meninggalkan **handoff** server-side (`.devbridge/handoff.json`) yang bisa dibaca sesi chat berikutnya lewat `get_handoff`, dan edit agent memicu **auto-verify** server-side agar status sehat/rusak project selalu terlihat tanpa bergantung ingatan model.
+- Workplan & handoff disimpan **per-project** di `<root>/.devbridge/workplan/` (`active.json` + `history.json`, tetap disinkronkan ke `.devbridge/handoff.json`). Saat chat terputus, kena limit, server restart, atau Anda berganti project, workplan aktif dibekukan otomatis (idle 5 menit / saat shutdown / pindah project) lengkap dengan checkpoint delta sehingga model chat lain (Claude ↔ Gemini) bisa langsung melanjutkan lewat `resume_task`. Kartu **Workplan** di sidebar kanan bersifat **read-only** — hanya agent (dan siklus hidup otomatis server) yang mengubahnya. Edit agent juga memicu **auto-verify** server-side agar status sehat/rusak project selalu terlihat tanpa bergantung ingatan model.
 - File rahasia di `~/.devbridge/` ditulis dengan mode `0600`, dan agent tidak bisa menulis `devbridge.config.json` secara langsung — aturan keamanan tidak bisa diubah agent dari dalam sesi.
 - Semua aksi tercatat di Activity Log; checkpoint tersedia untuk rollback.
 
