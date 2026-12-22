@@ -109,7 +109,7 @@ export function mountOAuth(app: Express, ctx: Ctx, launchKey?: string) {
   // Dynamic Client Registration (RFC 7591)
   app.post("/oauth/register", oauthRateLimit(10), express.json({ limit: "64kb" }), (req, res) => {
     try {
-      const meta = { redirect_uris: (req.body as any)?.redirect_uris, scope: (req.body as any)?.scope };
+      const meta = { redirect_uris: (req.body as any)?.redirect_uris, scope: (req.body as any)?.scope, client_name: (req.body as any)?.client_name };
       const reg = oauth.registerClient(meta);
       res.status(201).json({
         ...reg,

@@ -32,6 +32,24 @@ Atas permintaan pemilik, `devbridge.config.json` **boleh ditulis agent** (lewat 
 - OAuth 2.1 **sudah** diimplementasikan untuk connector tanpa header kustom (Gemini): discovery RFC 9728/8414, DCR RFC 7591, authorization-code + PKCE S256, refresh token tidak berotasi. Karena DCR terbuka bagi siapa pun yang menemukan URL publik, persetujuan authorize dari tunnel **ditahan** sebagai pending dan hanya diteruskan setelah pemilik mesin menyetujuinya di UI lokal (panel OAuth) — pendaftar tidak bisa menyetujui dirinya sendiri. Matikan dengan `"oauthEnabled": false` / `DEVBRIDGE_OAUTH_DISABLED=1` bila hanya ingin Bearer statis/secret-path. Detail: [gemini.md](gemini.md).
 - Eksekusi task di container Docker (Fase 3) — hanya buka project tepercaya; `npm test/build` menjalankan kode project sebagai user kamu.
 - WAF/rate-limit Cloudflare bersifat konfigurasi dashboard, bukan kode aplikasi: buat Custom Rule untuk path `/mcp` (batasi ke rentang IP Anthropic bila tersedia) dan Rate Limiting Rule. Jangan menaruh Cloudflare Access interaktif di depan `/mcp`.
+- OAuth client browser interaktif untuk server MCP remote eksternal belum diimplementasikan (saat ini autentikasi HTTP/SSE memakai header/Bearer lewat referensi `vault:NAMA`).
+
+## MCP Eksternal Hub (global & project)
+
+- Scope **global** disimpan di `~/.devbridge/mcp.json` (`0600`); scope **project** didefinisikan di `devbridge.config.json` (`mcpServers`). Import dari `.mcp.json` project bersifat opt-in dan selalu masuk dalam keadaan nonaktif + `untrusted`.
+- **Anti-RCE repo clone:** setiap server project diverifikasi memakai `trustHash` SHA-256 (di `~/.devbridge/mcp-trust.json`, `0600`). Perubahan satu field koneksi/perintah otomatis menggugurkan trust hingga disetujui ulang pemilik di UI lokal. Agent juga dilarang menulis `.mcp.json` maupun `devbridge.config.json`.
+- **Policy & kill switch:** default tool eksternal `readOnlyHint: true` adalah `allow` (dapat diperketat ke `ask` per server/tool), selainnya `ask` (atau `deny` via `mutatingPolicy`/`toolPolicy`/`policy["mcp:<server>:<tool>"]`). `killSwitch` memblokir semua tool eksternal non-readOnly.
+- **Transport & isolasi rahasia:** `stdio` memakai `cleanEnv` + `resolveCommand` + `WindowsCmdStdioTransport` (BatBadBut guard untuk shim `.cmd/.bat`) + `tree-kill` saat shutdown/switch project; `http`/`sse` membatasi skema ke `http:`/`https:`, mempertahankan `redirectPolicy: "same-origin"`, mendukung template `vault:NAMA`, dan meredaksi output/stderr.
+- **Keterbatasan:** aksi yang dilakukan server MCP eksternal tidak melewati `FileService`, `denylist`, `autoCheckpoint`, maupun `autoVerify` DevBridge.
+
+## Identitas agent, assignment workplan, dan file lock
+
+- Identitas MCP yang otoritatif berasal dari access token OAuth: `oauth:<client_id>`. Label roster menggunakan OAuth `client_name` bila disediakan (fallback ke client_id) dan hanya label tampilan, bukan bukti model/provider. Karena bearer statis yang sama dapat dipakai banyak klien, semua pemakainya sengaja digabung sebagai `static:shared`; header nama agent tidak dipakai sebagai identitas keamanan.
+- `AgentRegistry` menyimpan status, aktivitas, riwayat tool, dan workplan aktif per principal di `<root>/.devbridge/agents.json`. Identitas OAuth client bukan bukti model/organisasi di balik client; labelnya hanya identitas client OAuth.
+- Workplan tetap aset bersama per project: pembuat, assignee, dan assignment history dicatat terpisah. `handoff_workplan` hanya dapat dilakukan oleh assignee terautentikasi, mengalihkan assignment, dan mentransfer file lock task terkait. `resume_task` hanya dapat melanjutkan oleh assignee baru. Workplan lama dengan label agent bebas dimigrasikan saat pertama kali diklaim oleh principal autentikasi.
+- `FileLockStore` menyimpan lease di `<root>/.devbridge/file-locks.json`; default 300 detik, rentang 30–3600 detik. Lock kedaluwarsa otomatis, pemilik saja yang dapat melepasnya, dan handoff mentransfer lock yang memiliki `task_id` sesuai. FileService menolak mutasi agent lain terhadap path yang terkunci.
+- Optimistic concurrency SHA-256 yang sudah ada tetap aktif bila caller mengirim `expected_version`; versi yang berubah ditolak dengan `VERSION_CONFLICT`. Gunakan `read_file` / `get_file_info` terbaru sebelum menulis.
+- **Batas perlindungan:** lock mengawasi jalur mutasi FileService (write/replace/binary/move/delete/mkdir), bukan efek samping arbitrary dari `run_command`, `run_shell`, `run_task`, atau server MCP eksternal. Hindari menjalankan task/shell yang mengubah file terkunci; gunakan pembagian scope dan koordinasi workplan. Hanya satu workplan aktif bersama per project pada versi ini; status/riwayat agent tetap terpisah.
 
 ## Named Tunnel (setup sekali)
 

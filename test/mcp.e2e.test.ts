@@ -30,6 +30,22 @@ async function rpc(method: string, params: unknown, id = 1, useToken = true) {
   return { status: r.status, json };
 }
 
+async function rpcWithToken(authToken: string, method: string, params: unknown, id = 1) {
+  const r = await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${authToken}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+  });
+  const text = await r.text();
+  let json: any = null;
+  try { json = JSON.parse(text); } catch { const m = text.match(/data: (.*)/); if (m) json = JSON.parse(m[1]!); }
+  return { status: r.status, json };
+}
+
 function toolData(r: { json: any }): any {
   const result = r.json?.result;
   const text = result?.content?.[0]?.text;
@@ -73,9 +89,72 @@ describe("MCP e2e", () => {
   it("tools/list memuat tool inti", async () => {
     const r = await rpc("tools/list", {});
     const names = (r.json.result.tools as any[]).map((t) => t.name);
-    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path"]) {
+    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path", "list_agents", "list_file_locks", "acquire_file_lock", "release_file_lock", "handoff_workplan"]) {
       expect(names).toContain(n);
     }
+  });
+
+  it("memisahkan identitas OAuth client dan mencatat bearer statis sebagai shared", async () => {
+    const staticAgents = toolData(await rpc("tools/call", { name: "list_agents", arguments: {} }));
+    expect(staticAgents.some((agent: any) => agent.id === "static:shared")).toBe(true);
+
+    const client = started.ctx.oauth.registerClient({ redirect_uris: ["https://multi-agent.example/callback"], scope: "mcp" });
+    expect(started.ctx.oauth.approveClient(client.client_id)).toBe(true);
+    const access = started.ctx.oauth.clientCredentials({ clientId: client.client_id, clientSecret: client.client_secret }).access_token;
+    const response = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${access}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 77, method: "tools/call", params: { name: "list_agents", arguments: {} } }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json() as any;
+    const agents = JSON.parse(body.result.content[0].text);
+    expect(agents.some((agent: any) => agent.id === `oauth:${client.client_id}`)).toBe(true);
+  });
+
+  it("handoff lintas OAuth agent memindahkan assignment dan file lock lalu resume tanpa kehilangan task", async () => {
+    const startedTask = toolData(await rpc("tools/call", {
+      name: "begin_task",
+      arguments: { label: "Multi-agent handoff e2e", goal: "Test assignment transfer", steps: ["Edit", "Review"], agent: "spoofed-agent", checkpoint: false },
+    }));
+    expect(startedTask.task_id).toBeTruthy();
+    expect(startedTask.assignedAgent).toBe("static:shared");
+
+    const acquired = toolData(await rpc("tools/call", {
+      name: "acquire_file_lock",
+      arguments: { path: "src/index.ts", task_id: startedTask.task_id, lease_seconds: 60 },
+    }));
+    expect(acquired.agentId).toBe("static:shared");
+
+    const client = started.ctx.oauth.registerClient({ redirect_uris: ["https://handoff.example/callback"], scope: "mcp", client_name: "Gemini" });
+    expect(started.ctx.oauth.approveClient(client.client_id)).toBe(true);
+    const access = started.ctx.oauth.clientCredentials({ clientId: client.client_id, clientSecret: client.client_secret }).access_token;
+    const targetId = `oauth:${client.client_id}`;
+    await rpcWithToken(access, "tools/call", { name: "list_agents", arguments: {} });
+
+    const handoff = toolData(await rpc("tools/call", {
+      name: "handoff_workplan",
+      arguments: { task_id: startedTask.task_id, to_agent: targetId, note: "Review dan lanjutkan test" },
+    }));
+    expect(handoff.assigned_agent).toBe(targetId);
+    expect(handoff.transferred_file_locks).toBe(1);
+
+    const resumed = toolData(await rpcWithToken(access, "tools/call", {
+      name: "resume_task", arguments: { task_id: startedTask.task_id },
+    }));
+    expect(resumed.task_id).toBe(startedTask.task_id);
+
+    const locks = toolData(await rpcWithToken(access, "tools/call", { name: "list_file_locks", arguments: {} }));
+    expect(locks[0].agentId).toBe(targetId);
+    const released = toolData(await rpcWithToken(access, "tools/call", {
+      name: "release_file_lock", arguments: { path: "src/index.ts" },
+    }));
+    expect(released.released).toBe(true);
+
+    const ended = toolData(await rpcWithToken(access, "tools/call", {
+      name: "end_task", arguments: { task_id: startedTask.task_id, verify_level: "none" },
+    }));
+    expect(ended.task_id).toBe(startedTask.task_id);
   });
 
   it("compact discovery defers legacy schemas and dispatches through original validation/policy", async () => {

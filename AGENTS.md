@@ -38,6 +38,13 @@ perubahan tidak merusak project. UI lokal di `public/`, server di `src/server/`.
 - Shortcut yang disengaja harus diberi komentar `shortcut: <batas; pemicu review>` dan ditinjau saat audit.
 - Hemat konteks: baca hanya file relevan, gunakan ulang hasil yang masih valid, dan hindari analisis berulang.
 
+## Koordinasi multi-agent & handoff
+- Identitas otoritatif berasal dari OAuth principal (`oauth:<client_id>`). Static bearer bersama adalah `static:shared`; jangan mengandalkan header/argumen agent yang dapat dipalsukan.
+- `list_agents` untuk status/riwayat per principal. Workplan adalah aset bersama dengan pembuat dan assignee terpisah; satu workplan aktif per project. Gunakan `handoff_workplan` sebelum agent lain melanjutkan, lalu penerima memanggil `resume_task`.
+- Gunakan `acquire_file_lock` sebelum mengedit file yang berpotensi disentuh agent lain, `list_file_locks` untuk melihat owner, dan `release_file_lock` setelah selesai. Lease default 300 detik; handoff memindahkan lock yang terikat task_id.
+- Sertakan `expected_version` pada overwrite. Jika konflik versi, baca ulang dan rekonsiliasi.
+- Lock FileService tidak melindungi mutasi arbitrary dari shell/task atau server MCP eksternal; koordinasikan scope dan jangan menganggap file lock berlaku pada proses tersebut.
+
 ## Integritas laporan (WAJIB untuk semua agent)
 - Dilarang membuat self-claim tanpa bukti konkret: jangan mengaku sudah test, build, review, menjalankan, memperbaiki, atau memverifikasi jika tindakan itu tidak dilakukan.
 - Untuk command/task, tool call diterima bukan berarti proses berhasil. Pastikan status terminal `done` dan `exitCode: 0`; poll job yang masih `running`.

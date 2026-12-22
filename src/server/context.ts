@@ -2,12 +2,14 @@ import type { ProjectConfig } from "./config/schema.js";
 import { ActivityLog } from "./core/activityLog.js";
 import { CheckpointStore } from "./core/checkpoint.js";
 import { FileService } from "./core/fileService.js";
+import { AgentRegistry } from "./core/agentRegistry.js";
+import { FileLockStore } from "./core/fileLocks.js";
 import { PolicyEngine } from "./core/policy.js";
 import { TaskRunner } from "./core/taskRunner.js";
 import { EventBus } from "./util/eventBus.js";
 import { TunnelManager } from "./tunnel/tunnelManager.js";
 import type { FSWatcher } from "chokidar";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { ProjectConfigSchema, TaskDefSchema, type TaskDef } from "./config/schema.js";
 import { ToolError } from "./core/pathGuard.js";
 import path from "node:path";
@@ -21,6 +23,10 @@ import { refreshFreshPath } from "./core/commandEnv.js";
 import { runVerifyLevel } from "./core/verify.js";
 import { projectIdOf, WorkplanStore, type FreezeReason, type Workplan } from "./core/workplan.js";
 import { gitDiffStat } from "./core/projectInfo.js";
+import { startWatcher } from "./core/watcher.js";
+import { McpRegistryStore } from "./core/mcpRegistry.js";
+import { McpBridgeManager } from "./core/mcpBridge.js";
+import type { McpServerDef } from "./config/schema.js";
 
 /** Status auto-verify server-side pasca-edit (dijadwalkan dari event file.changed agent/ui). */
 export interface AutoVerifyState {
@@ -45,6 +51,14 @@ export interface TaskSession {
   touchedFiles: string[];
 }
 
+export interface ContextSharedServices {
+  bus?: EventBus;
+  tunnel?: TunnelManager;
+  oauth?: OAuthService;
+  vault?: VaultStore;
+  mcpRegistry?: McpRegistryStore;
+}
+
 export interface Ctx {
   root: string;
   projectId: string;
@@ -61,15 +75,22 @@ export interface Ctx {
   tunnel: TunnelManager;
   oauth: OAuthService;
   agentStatus: AgentStatusService;
+  agents: AgentRegistry;
+  fileLocks: FileLockStore;
   changes: ChangeService;
   workplans: WorkplanStore;
   vault: VaultStore;
+  mcpRegistry: McpRegistryStore;
+  mcpBridge: McpBridgeManager;
   autoVerify: AutoVerifyState;
   watcher?: FSWatcher;
   /** Stamp (mtime:ukuran) terakhir devbridge.config.json yang sudah dimuat — untuk live-reload task. */
   configStamp?: string;
   /** Alasan shutdown (untuk auto-freeze workplan yang akurat: server_shutdown vs project_switch). */
   shutdownReason?: "server_shutdown" | "project_switch";
+  switching: boolean;
+  /** Lepas subscription/timer yang hanya dimiliki context project ini. */
+  dispose: () => void;
   /** Bekukan workplan aktif beserta diffStat & checkpoint delta freeze. */
   freezeWorkplan: (reason: FreezeReason) => Promise<Workplan | null>;
   /** Dipanggil endpoint shutdown UI. Default: close() saja; CLI menimpanya dengan close()+exit. */
@@ -99,8 +120,10 @@ async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } =
   if (opts.reloadSecurity) {
     ctx.config.securityProfile = cfg.securityProfile ?? "dev";
     ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
+    ctx.config.mcpServers = cfg.mcpServers ?? {};
     ctx.policy.replaceAll(cfg.policy ?? {});
     ctx.oauth.enabled = (cfg.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
+    await refreshMcpBridge(ctx);
   }
   ctx.files.applyConfig({ autoCheckpoint: ctx.config.autoCheckpoint, denylist: cfg.denylist });
   return merged;
@@ -233,27 +256,74 @@ export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "as
   return ctx.policy.all();
 }
 
-export function createContext(opts: { root: string; config: ProjectConfig; token: string; port: number; projectName?: string }): Ctx {
+/** Sinkronkan McpBridgeManager dengan definisi global + project + trust store terbaru. */
+export async function refreshMcpBridge(ctx: Ctx): Promise<void> {
+  const merged = ctx.mcpRegistry.mergeServers(ctx.projectId, ctx.config.mcpServers ?? {});
+  await ctx.mcpBridge.updateServers(merged);
+}
+
+/** Simpan/ubah satu server MCP scope project ke devbridge.config.json (khusus jalur UI pemilik). */
+export async function persistProjectMcpServer(ctx: Ctx, name: string, def: McpServerDef): Promise<void> {
+  const raw = await readRawConfig(ctx);
+  raw.mcpServers = { ...(raw.mcpServers ?? {}), [name]: def };
+  await writeRawConfig(ctx, raw, true);
+}
+
+/** Hapus satu server MCP scope project dari devbridge.config.json (khusus jalur UI pemilik). */
+export async function removeProjectMcpServer(ctx: Ctx, name: string): Promise<boolean> {
+  const raw = await readRawConfig(ctx);
+  const had = !!raw.mcpServers && Object.prototype.hasOwnProperty.call(raw.mcpServers, name);
+  if (had) {
+    delete raw.mcpServers[name];
+    await writeRawConfig(ctx, raw, true);
+  }
+  await ctx.mcpRegistry.revokeTrust(ctx.projectId, name);
+  await refreshMcpBridge(ctx);
+  return had;
+}
+
+export function createContext(opts: {
+  root: string;
+  config: ProjectConfig;
+  token: string;
+  port: number;
+  projectName?: string;
+  mcpGlobalFile?: string;
+  mcpTrustFile?: string;
+  vaultFile?: string;
+  shared?: ContextSharedServices;
+}): Ctx {
   const projectId = projectIdOf(opts.root);
   const projectName = opts.projectName || path.basename(opts.root);
-  const bus = new EventBus();
+  const bus = opts.shared?.bus ?? new EventBus();
   const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
   const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus);
   const activity = new ActivityLog(opts.root, bus);
   const workplans = new WorkplanStore(opts.root, bus, { projectName, config: opts.config.workplan });
+  const agents = new AgentRegistry(opts.root, bus);
+  const fileLocks = new FileLockStore(opts.root);
   const files = new FileService(opts.root, {
     limits: opts.config.limits,
     denylist: opts.config.denylist ?? [],
     checkpoints,
     bus,
     autoCheckpoint: opts.config.autoCheckpoint ?? false,
-    activeTask: () => workplans.activeTarget(),
+    activeTask: () => workplans.activeTarget(agents.current().id),
     autoBackupOnActiveTask: () => workplans.autoBackupOnActiveTask,
+    beforeWrite: (rel, source) => { if (source === "agent") fileLocks.assertWritable(rel, agents.current().id); },
   });
-  const vault = new VaultStore();
+  const vault = opts.shared?.vault ?? new VaultStore(opts.vaultFile);
+  const mcpRegistry = opts.shared?.mcpRegistry ?? new McpRegistryStore({ globalFile: opts.mcpGlobalFile, trustFile: opts.mcpTrustFile });
+  const mcpBridge = new McpBridgeManager({
+    root: opts.root,
+    vault,
+    bus,
+    maxOutputBytes: () => opts.config.limits.maxOutputBytes,
+    initialServers: mcpRegistry.mergeServers(projectId, opts.config.mcpServers ?? {}),
+  });
   const tasks = new TaskRunner(opts.root, opts.config.tasks, bus, opts.config.limits.maxOutputBytes, (spec) => vault.resolveEnv(spec));
-  const tunnel = new TunnelManager(bus);
-  const oauth = new OAuthService({
+  const tunnel = opts.shared?.tunnel ?? new TunnelManager(bus);
+  const oauth = opts.shared?.oauth ?? new OAuthService({
     enabled: (opts.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1",
     staticSecret: process.env.DEVBRIDGE_OAUTH_CLIENT_SECRET ?? loadOrCreateOAuthSecretSync(),
   });
@@ -338,14 +408,95 @@ export function createContext(opts: { root: string; config: ProjectConfig; token
   };
 
   // Lacak file yang tersentuh agent/UI untuk workplan aktif + jadwalkan auto-verify.
-  bus.subscribe((e) => {
+  const unsubscribeContext = bus.subscribe((e) => {
     if (e.type !== "file.changed" || (e.source !== "agent" && e.source !== "ui")) return;
-    workplans.recordFileChanged(e.path);
+    workplans.recordFileChanged(e.path, agents.current().id);
     scheduleAutoVerify();
   });
   // Retensi checkpoint/trash + token OAuth kedaluwarsa dibersihkan saat startup (best-effort).
   void checkpoints.prune().catch(() => {});
   void refreshFreshPath().catch(() => {}); // panaskan cache PATH registry tanpa memblokir startup
   oauth.prune();
-  return { root: opts.root, projectId, projectName, config: opts.config, token: opts.token, port: opts.port, bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, changes, workplans, vault, autoVerify, freezeWorkplan };
+  return {
+    root: opts.root, projectId, projectName, config: opts.config, token: opts.token, port: opts.port,
+    bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, agents, fileLocks, changes, workplans,
+    vault, mcpRegistry, mcpBridge, autoVerify, freezeWorkplan, switching: false,
+    dispose: () => { if (avTimer) clearTimeout(avTimer); unsubscribeContext(); agents.dispose(); },
+  };
+}
+
+/**
+ * Ganti hanya runtime project-scoped. HTTP listener, EventBus, tunnel, OAuth,
+ * token, Vault, dan registry global tetap hidup pada proses yang sama.
+ */
+export async function switchProjectRoot(ctx: Ctx, requestedRoot: string): Promise<{ root: string; projectId: string; projectName: string }> {
+  const input = String(requestedRoot ?? "").trim();
+  if (!input) throw new ToolError("INVALID_ARGS", "root project tidak boleh kosong");
+  const resolved = await realpath(path.resolve(input)).catch(() => null);
+  if (!resolved) throw new ToolError("NOT_FOUND", `folder project tidak ditemukan: ${path.resolve(input)}`);
+  const st = await stat(resolved).catch(() => null);
+  if (!st?.isDirectory()) throw new ToolError("NOT_FOUND", `path bukan folder project: ${resolved}`);
+  const normalize = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
+  if (normalize(resolved) === normalize(ctx.root)) {
+    return { root: ctx.root, projectId: ctx.projectId, projectName: ctx.projectName };
+  }
+
+  const running = ctx.tasks.runningJobs();
+  if (running.length) {
+    throw new ToolError("PROJECT_BUSY", `root tidak dapat diganti saat task masih berjalan: ${running.map((j) => `${j.task} (${j.id.slice(0, 8)})`).join(", ")}`, {
+      hint: "Tunggu task selesai atau batalkan task yang berjalan, lalu coba lagi.",
+    });
+  }
+
+  const config = await loadProjectConfig(resolved);
+  config.tasks = { ...(await defaultTasks(resolved)), ...config.tasks };
+  let projectName = path.basename(resolved);
+  try {
+    const pkg = JSON.parse(await readFile(path.join(resolved, "package.json"), "utf8"));
+    if (typeof pkg?.name === "string" && pkg.name.trim()) projectName = pkg.name.trim();
+  } catch { /* project non-node */ }
+
+  const next = createContext({
+    root: resolved, config, token: ctx.token, port: ctx.port, projectName,
+    shared: { bus: ctx.bus, tunnel: ctx.tunnel, oauth: ctx.oauth, vault: ctx.vault, mcpRegistry: ctx.mcpRegistry },
+  });
+  try {
+    await next.workplans.load();
+  } catch (error) {
+    next.dispose();
+    next.workplans.dispose();
+    await next.mcpBridge.closeAll(1000).catch(() => {});
+    throw error;
+  }
+
+  const keepWatcher = !!ctx.watcher;
+  // Semua langkah yang bisa gagal secara normal dilakukan sebelum swap referensi.
+  try {
+    await ctx.freezeWorkplan("project_switch");
+  } catch (error) {
+    next.dispose();
+    next.workplans.dispose();
+    await next.mcpBridge.closeAll(1000).catch(() => {});
+    throw error;
+  }
+
+  const previousWatcher = ctx.watcher;
+  await ctx.mcpBridge.closeAll(3000).catch(() => {});
+  await previousWatcher?.close().catch(() => {});
+  ctx.workplans.dispose();
+  ctx.dispose();
+
+  // Object identity ctx dipertahankan: route Express dan MCP yang sudah terpasang
+  // tetap membaca project runtime terbaru tanpa membuat listener/server baru.
+  Object.assign(ctx, next);
+  ctx.configStamp = undefined;
+  ctx.shutdownReason = undefined;
+  ctx.watcher = undefined;
+  if (keepWatcher) {
+    try { ctx.watcher = startWatcher(resolved, ctx.bus); }
+    catch (error) { ctx.activity.record({ source: "system", tool: "project.watcher_start_failed", argsSummary: String((error as Error)?.message ?? error), ok: false, durationMs: 0 }); }
+  }
+  ctx.oauth.enabled = (ctx.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
+  ctx.activity.record({ source: "system", tool: "project.root_switched", argsSummary: `${projectName} (${resolved})`, ok: true, durationMs: 0 });
+  return { root: ctx.root, projectId: ctx.projectId, projectName: ctx.projectName };
 }

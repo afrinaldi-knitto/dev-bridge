@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
-import { persistPolicy, refreshProjectTasks, type Ctx } from "../context.js";
+import { persistPolicy, persistProjectMcpServer, refreshMcpBridge, refreshProjectTasks, removeProjectMcpServer, switchProjectRoot, type Ctx } from "../context.js";
+import { McpServerDefSchema, McpServerNameSchema } from "../config/schema.js";
+import { scanProjectMcpJson } from "../core/mcpRegistry.js";
 import { freshEnv, refreshFreshPath, resolveCommand } from "../core/commandEnv.js";
 import { GuardError, ToolError } from "../core/pathGuard.js";
 import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
@@ -58,6 +60,24 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   });
 
   // /mcp dipasang PALING PERTAMA dengan bearer auth-nya sendiri (boleh lewat tunnel).
+  // Gate singkat saat root berpindah: drain request MCP/API tanpa mematikan SSE/tunnel.
+  let activeProjectRequests = 0;
+  let switchingProject = false;
+  app.use((req, res, next) => {
+    const isMcp = req.path === "/mcp" || req.path.startsWith("/mcp/");
+    const isApi = req.path.startsWith("/api/") && req.path !== "/api/events";
+    if (!isMcp && !isApi) return next();
+    const isSwitch = req.method === "POST" && req.path === "/api/project/switch";
+    if (switchingProject && !isSwitch) return res.status(503).json({ error: "PROJECT_SWITCHING", message: "Project sedang berpindah; coba lagi sebentar." });
+    if (isSwitch) return next();
+    activeProjectRequests++;
+    let released = false;
+    const release = () => { if (!released) { released = true; activeProjectRequests = Math.max(0, activeProjectRequests - 1); } };
+    res.once("finish", release);
+    res.once("close", release);
+    next();
+  });
+
   mountMcp(app, ctx);
   // OAuth discovery/authorize/token juga harus bisa dijangkau klien cloud (Gemini)
   // lewat tunnel; rute UI/API lain tetap diblokir localOnly di bawah.
@@ -173,11 +193,111 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   // ---- Activity + status agent live (panel Tasks) ----
   app.get("/api/activity", (req, res) => res.json({ entries: ctx.activity.list(Number(req.query.limit ?? 100)) }));
   app.get("/api/agent-status", (_req, res) => res.json(ctx.agentStatus.snapshot()));
+  app.get("/api/agents", (_req, res) => res.json({ agents: ctx.agents.list() }));
+  app.get("/api/file-locks", (_req, res) => res.json({ locks: ctx.fileLocks.list() }));
 
   // ---- Workplan & handoff per-project (READ-ONLY: hanya agent/lifecycle server yang boleh mengubah) ----
   app.get("/api/workplan", ah(async (_req, res) => {
     const snap = ctx.workplans.snapshot();
     res.json({ ...snap, history: snap.history.slice(-5).reverse() });
+  }));
+
+  // ---- MCP Eksternal Hub (global ~/.devbridge/mcp.json + project devbridge.config.json; lokal saja) ----
+  app.get("/api/mcp/servers", ah(async (_req, res) => {
+    const importScan = await scanProjectMcpJson(ctx.root, ctx.mcpRegistry.getGlobalServers(), ctx.config.mcpServers ?? {});
+    res.json({
+      servers: ctx.mcpBridge.listSnapshots(),
+      vaultKeys: ctx.vault.names(),
+      importScan: importScan.found
+        ? { found: true, path: importScan.path, count: importScan.candidates.length, skipped: importScan.skipped, error: importScan.error }
+        : { found: false, path: importScan.path, count: 0, skipped: [] },
+    });
+  }));
+  app.post("/api/mcp/servers", ah(async (req, res) => {
+    const nameParsed = McpServerNameSchema.safeParse(String(req.body?.name ?? "").trim());
+    if (!nameParsed.success) throw new ToolError("INVALID_ARGS", nameParsed.error.issues[0]?.message ?? "nama server MCP tidak valid");
+    const defParsed = McpServerDefSchema.safeParse(req.body?.def);
+    if (!defParsed.success) {
+      throw new ToolError("INVALID_ARGS", `konfigurasi MCP tidak valid: ${defParsed.error.issues.map((i) => `${i.path.join(".") || "def"}: ${i.message}`).join("; ")}`);
+    }
+    const scope = req.body?.scope === "project" ? "project" : "global";
+    const name = nameParsed.data;
+    const def = defParsed.data;
+    if (scope === "project") {
+      await persistProjectMcpServer(ctx, name, def);
+      // Ditambahkan eksplisit oleh pemilik dari UI lokal -> langsung setujui trustHash.
+      await ctx.mcpRegistry.approveTrust(ctx.projectId, name, def);
+      await refreshMcpBridge(ctx);
+    } else {
+      await ctx.mcpRegistry.setGlobalServer(name, def);
+      await refreshMcpBridge(ctx);
+    }
+    ctx.activity.record({ source: "ui", tool: "mcp.upsert", argsSummary: `${scope}:${name} (${def.transport})`, ok: true, durationMs: 0 });
+    res.json({ ok: true, name, scope, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.delete("/api/mcp/servers/:scope/:name", ah(async (req, res) => {
+    const scope = req.params.scope === "project" ? "project" : "global";
+    const name = String(req.params.name ?? "");
+    let removed = false;
+    if (scope === "project") {
+      removed = await removeProjectMcpServer(ctx, name);
+    } else {
+      removed = await ctx.mcpRegistry.removeGlobalServer(name);
+      await refreshMcpBridge(ctx);
+    }
+    ctx.activity.record({ source: "ui", tool: "mcp.remove", argsSummary: `${scope}:${name}`, ok: removed, durationMs: 0 });
+    res.json({ removed, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/servers/:name/trust", ah(async (req, res) => {
+    const name = String(req.params.name ?? "");
+    const spec = ctx.mcpBridge.getServer(name);
+    if (!spec || spec.scope !== "project") throw new ToolError("NOT_FOUND", `server MCP project tidak ditemukan: ${name}`);
+    const approve = req.body?.approve !== false;
+    if (approve) await ctx.mcpRegistry.approveTrust(ctx.projectId, name, spec.def);
+    else await ctx.mcpRegistry.revokeTrust(ctx.projectId, name);
+    await refreshMcpBridge(ctx);
+    ctx.activity.record({ source: "ui", tool: approve ? "mcp.trust_approve" : "mcp.trust_revoke", argsSummary: name, ok: true, durationMs: 0 });
+    res.json({ ok: true, trusted: approve, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/servers/:name/toggle", ah(async (req, res) => {
+    const name = String(req.params.name ?? "");
+    const spec = ctx.mcpBridge.getServer(name);
+    if (!spec) throw new ToolError("NOT_FOUND", `server MCP tidak ditemukan: ${name}`);
+    const enabled = req.body?.enabled !== false;
+    const nextDef = { ...spec.def, enabled };
+    if (spec.scope === "project") await persistProjectMcpServer(ctx, name, nextDef);
+    else await ctx.mcpRegistry.setGlobalServer(name, nextDef);
+    await refreshMcpBridge(ctx);
+    ctx.activity.record({ source: "ui", tool: "mcp.toggle", argsSummary: `${name}=${enabled}`, ok: true, durationMs: 0 });
+    res.json({ ok: true, enabled, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/servers/:name/reconnect", ah(async (req, res) => {
+    const name = String(req.params.name ?? "");
+    const snap = await ctx.mcpBridge.reconnect(name);
+    ctx.activity.record({ source: "ui", tool: "mcp.reconnect", argsSummary: `${name} (${snap.toolCount} tools)`, ok: true, durationMs: 0 });
+    res.json({ ok: true, server: snap, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/import/preview", ah(async (_req, res) => {
+    const scan = await scanProjectMcpJson(ctx.root, ctx.mcpRegistry.getGlobalServers(), ctx.config.mcpServers ?? {});
+    res.json(scan);
+  }));
+  app.post("/api/mcp/import/apply", ah(async (req, res) => {
+    const scan = await scanProjectMcpJson(ctx.root, ctx.mcpRegistry.getGlobalServers(), ctx.config.mcpServers ?? {});
+    if (!scan.found || scan.error) throw new ToolError("NOT_FOUND", scan.error ?? ".mcp.json tidak ditemukan di root project");
+    const wanted = new Set(Array.isArray(req.body?.names) ? req.body.names.map(String) : []);
+    const scope = req.body?.scope === "global" ? "global" : "project";
+    const imported: string[] = [];
+    for (const c of scan.candidates) {
+      if (wanted.size && !wanted.has(c.name)) continue;
+      // Default nonaktif saat import agar pemilik meninjau sebelum mengaktifkan.
+      const def = { ...c.def, enabled: false };
+      if (scope === "global") await ctx.mcpRegistry.setGlobalServer(c.name, def);
+      else await persistProjectMcpServer(ctx, c.name, def);
+      imported.push(c.name);
+    }
+    await refreshMcpBridge(ctx);
+    ctx.activity.record({ source: "ui", tool: "mcp.import", argsSummary: `${scope}: ${imported.join(", ")}`, ok: true, durationMs: 0 });
+    res.json({ ok: true, imported, servers: ctx.mcpBridge.listSnapshots() });
   }));
 
   // ---- Tunnel ----
@@ -300,6 +420,22 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   }));
 
   // ---- Restart dengan root project / mode tunnel baru (layar Hubungkan) ----
+  app.post("/api/project/switch", ah(async (req, res) => {
+    if (switchingProject) return res.status(409).json({ error: "PROJECT_SWITCHING", message: "Pergantian project lain sedang berlangsung." });
+    switchingProject = true;
+    ctx.switching = true;
+    try {
+      const deadline = Date.now() + 5000;
+      while (activeProjectRequests > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      if (activeProjectRequests > 0) throw new ToolError("PROJECT_BUSY", "Masih ada request MCP/API yang belum selesai; root belum diubah.", { hint: "Tunggu sebentar lalu ulangi pergantian project." });
+      const switched = await switchProjectRoot(ctx, String(req.body?.root ?? ""));
+      res.json({ ok: true, ...switched, tunnel: ctx.tunnel.info(), message: "Root project diganti; server dan tunnel tetap berjalan." });
+    } finally {
+      switchingProject = false;
+      ctx.switching = false;
+    }
+  }));
+
   app.post("/api/system/relaunch", ah(async (req, res) => {
     const root = path.resolve(String(req.body?.root || ctx.root));
     const st = await stat(root).catch(() => null);

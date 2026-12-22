@@ -42,6 +42,10 @@ export interface Workplan {
   lastActivityAt: string;
   handoffCount: number;
   lastAgent?: string;
+  /** Pembuat dan penerima assignment dipisahkan agar ownership tidak hilang saat handoff. */
+  createdByAgent?: string;
+  assignedAgent?: string;
+  assignmentHistory?: { at: string; fromAgent: string; toAgent: string; note?: string }[];
   freezeReason?: FreezeReason;
 
   // Rencana & memori kerja
@@ -110,6 +114,10 @@ export function projectIdOf(root: string): string {
 function clip(s: string, max: number): string {
   const cleaned = redactSecrets(String(s ?? "")).trim();
   return cleaned.length > max ? cleaned.slice(0, max) + "…" : cleaned;
+}
+
+function isAuthenticatedAgentId(id: string): boolean {
+  return id === "static:shared" || id.startsWith("oauth:");
 }
 
 function normalizeStepsInput(input?: (string | WorkplanStepInput)[]): WorkplanStep[] {
@@ -338,8 +346,8 @@ export class WorkplanStore {
     return this.active ? structuredClone(this.active) : null;
   }
 
-  activeTarget(): { id: string; stepId?: string } | null {
-    if (!this.active || (this.active.status !== "in_progress" && this.active.status !== "paused" && this.active.status !== "interrupted")) {
+  activeTarget(agentId?: string): { id: string; stepId?: string } | null {
+    if (!this.active || (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) || (this.active.status !== "in_progress" && this.active.status !== "paused" && this.active.status !== "interrupted")) {
       return null;
     }
     const step = this.active.steps.find((s) => s.status === "in_progress");
@@ -389,6 +397,10 @@ export class WorkplanStore {
       if (this.active && !input.forceNew) {
         return { conflict: true, active: structuredClone(this.active) };
       }
+      if (this.active && input.forceNew && this.active.assignedAgent && isAuthenticatedAgentId(this.active.assignedAgent) && input.agent &&
+          input.agent !== this.active.assignedAgent && input.agent !== this.active.createdByAgent) {
+        throw new ToolError("WORKPLAN_ASSIGNED", "Workplan aktif dimiliki agent lain; force_new tidak dapat mengambil alih tanpa handoff.");
+      }
       if (this.active && input.forceNew) {
         this.active.status = "aborted";
         this.active.endedAt = new Date().toISOString();
@@ -411,7 +423,10 @@ export class WorkplanStore {
         updatedAt: now,
         lastActivityAt: now,
         handoffCount: 0,
-        lastAgent: input.agent ? clip(input.agent, 40) : undefined,
+        lastAgent: input.agent ? clip(input.agent, 100) : undefined,
+        createdByAgent: input.agent ? clip(input.agent, 100) : undefined,
+        assignedAgent: input.agent ? clip(input.agent, 100) : undefined,
+        assignmentHistory: input.agent ? [{ at: now, fromAgent: "", toAgent: clip(input.agent, 100), note: "Workplan dibuat" }] : [],
         steps: normalizeStepsInput(input.steps),
         decisions: (input.decisions ?? []).map((d) => clip(d, 240)).filter(Boolean).slice(-MAX_DECISIONS),
         gitHeadAtStart: input.gitHeadAtStart ?? null,
@@ -450,6 +465,14 @@ export class WorkplanStore {
         throw new ToolError("NOT_FOUND", `task_id tidak cocok dengan workplan aktif project ini (${this.projectName}).`, { activeTaskId: this.active.id });
       }
       const wp = this.active;
+      if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
+        if (isAuthenticatedAgentId(wp.assignedAgent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Minta handoff_workplan sebelum mengubah workplan ini." });
+        }
+        wp.assignmentHistory ??= [];
+        wp.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: wp.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
+        wp.assignedAgent = clip(input.agent, 100);
+      }
       const now = new Date().toISOString();
       const newlyDoneStepIds: string[] = [];
 
@@ -490,7 +513,7 @@ export class WorkplanStore {
         if (wp.decisions.length > MAX_DECISIONS) wp.decisions.splice(0, wp.decisions.length - MAX_DECISIONS);
       }
       if (input.nextAction !== undefined) wp.nextAction = clip(input.nextAction, 300) || undefined;
-      if (input.agent) wp.lastAgent = clip(input.agent, 40);
+      if (input.agent) wp.lastAgent = clip(input.agent, 100);
       if (input.milestoneCheckpointId) {
         wp.lastGreenMilestoneId = input.milestoneCheckpointId;
         for (const sid of input.milestoneForStepIds ?? []) {
@@ -564,13 +587,22 @@ export class WorkplanStore {
       if (this.active.projectId && this.active.projectId !== this.projectId) {
         throw new ToolError("DENIED_PATH", `workplan berasal dari projectId berbeda (${this.active.projectId} ≠ ${this.projectId}).`);
       }
+      if (input.agent && this.active.assignedAgent && input.agent !== this.active.assignedAgent) {
+        if (isAuthenticatedAgentId(this.active.assignedAgent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${this.active.assignedAgent}, bukan ${input.agent}.`, { assignedAgent: this.active.assignedAgent, hint: "Minta agent pemegang assignment melakukan handoff_workplan terlebih dahulu." });
+        }
+        this.active.assignmentHistory ??= [];
+        this.active.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: this.active.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
+        this.active.assignedAgent = clip(input.agent, 100);
+      }
       const previousStatus = this.active.status;
       const previousFreezeReason = this.active.freezeReason;
       const now = new Date().toISOString();
+      if (input.agent && !this.active.assignedAgent) this.active.assignedAgent = clip(input.agent, 100);
       this.active.status = "in_progress";
       this.active.freezeReason = undefined;
       this.active.handoffCount += 1;
-      if (input.agent) this.active.lastAgent = clip(input.agent, 40);
+      if (input.agent) this.active.lastAgent = clip(input.agent, 100);
       this.active.updatedAt = now;
       this.active.lastActivityAt = now;
       this.pushTimelineLocked("resume_task", `Dilanjutkan (handoff ke-${this.active.handoffCount}${input.agent ? " oleh " + input.agent : ""})`, true);
@@ -582,9 +614,54 @@ export class WorkplanStore {
     });
   }
 
+  /** Serahkan workplan ke principal lain tanpa menghapus konteks atau riwayat. */
+  async handoff(input: {
+    taskId?: string;
+    fromAgent: string;
+    toAgent: string;
+    note?: string;
+  }): Promise<Workplan> {
+    await this.ensureLoaded();
+    return this.serial(async () => {
+      if (!this.active) throw new ToolError("NOT_FOUND", "Tidak ada workplan aktif untuk di-handoff.");
+      if (input.taskId && input.taskId !== this.active.id) {
+        throw new ToolError("NOT_FOUND", "task_id tidak cocok dengan workplan aktif.", { activeTaskId: this.active.id });
+      }
+      const wp = this.active;
+      if (wp.assignedAgent && wp.assignedAgent !== input.fromAgent && isAuthenticatedAgentId(wp.assignedAgent)) {
+        throw new ToolError("WORKPLAN_ASSIGNED", `Hanya agent ${wp.assignedAgent} yang dapat menyerahkan workplan ini.`, { assignedAgent: wp.assignedAgent });
+      }
+      const toAgent = clip(input.toAgent, 100);
+      if (!toAgent || toAgent === input.fromAgent) throw new ToolError("INVALID_ARGUMENT", "Agent tujuan handoff harus berbeda dari agent saat ini.");
+      const now = new Date().toISOString();
+      wp.assignmentHistory ??= [];
+      wp.assignmentHistory.push({
+        at: now,
+        fromAgent: clip(input.fromAgent, 100),
+        toAgent,
+        note: input.note ? clip(input.note, 240) : undefined,
+      });
+      if (wp.assignmentHistory.length > 50) wp.assignmentHistory.splice(0, wp.assignmentHistory.length - 50);
+      wp.lastAgent = clip(input.fromAgent, 100);
+      wp.assignedAgent = toAgent;
+      wp.status = "paused";
+      wp.freezeReason = "agent_paused";
+      wp.nextAction = input.note ? clip(input.note, 300) : wp.nextAction;
+      wp.updatedAt = now;
+      wp.lastActivityAt = now;
+      this.pushTimelineLocked("handoff_workplan", `Diserahkan dari ${input.fromAgent} ke ${toAgent}`, true);
+      this.clearIdleTimer();
+      this.cancelFlushTimer();
+      await this.writeActiveLocked();
+      this.emitUpdated();
+      return structuredClone(wp);
+    });
+  }
+
   async complete(input: {
     taskId?: string;
     guidance: string;
+    agent?: string;
     verify?: { level: string; ok: boolean; summary: string } | null;
     autoVerify?: { status: string; ok: boolean | null; updatedAt: string | null } | null;
   }): Promise<Workplan> {
@@ -597,6 +674,14 @@ export class WorkplanStore {
         throw new ToolError("NOT_FOUND", `sesi tugas '${input.taskId}' tidak ditemukan (sudah diakhiri atau milik project lain)`, { activeTaskId: this.active.id });
       }
       const wp = this.active;
+      if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent && isAuthenticatedAgentId(wp.assignedAgent)) {
+        throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Minta handoff_workplan sebelum menyelesaikan workplan ini." });
+      }
+      if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
+        wp.assignmentHistory ??= [];
+        wp.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: wp.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
+        wp.assignedAgent = clip(input.agent, 100);
+      }
       const now = new Date().toISOString();
       wp.status = "completed";
       wp.endedAt = now;
@@ -671,9 +756,10 @@ export class WorkplanStore {
     }
   }
 
-  recordTool(tool: string, summary: string, ok: boolean, addToTimeline = true) {
+  recordTool(tool: string, summary: string, ok: boolean, addToTimeline = true, agentId?: string) {
     if (!this.active) return;
     if (this.active.status !== "in_progress") return;
+    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
     const now = new Date().toISOString();
     this.active.lastActivityAt = now;
     this.active.updatedAt = now;
@@ -682,9 +768,10 @@ export class WorkplanStore {
     this.scheduleFlush();
   }
 
-  recordFileChanged(relPosix: string) {
+  recordFileChanged(relPosix: string, agentId?: string) {
     if (!this.active || !relPosix) return;
     if (this.active.status !== "in_progress") return;
+    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
     if (!this.active.touchedFiles.includes(relPosix)) this.active.touchedFiles.push(relPosix);
     const activeStep = this.active.steps.find((s) => s.status === "in_progress");
     if (activeStep && !activeStep.touchedFiles.includes(relPosix)) {
@@ -695,9 +782,10 @@ export class WorkplanStore {
     this.scheduleFlush();
   }
 
-  recordCommand(cmd: string, exitCode: number | null, status: string) {
+  recordCommand(cmd: string, exitCode: number | null, status: string, agentId?: string) {
     if (!this.active) return;
     if (this.active.status !== "in_progress") return;
+    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
     const now = new Date().toISOString();
     this.active.lastCommand = { cmd: clip(cmd, 200), exitCode, status, at: now };
     this.active.updatedAt = now;
@@ -737,6 +825,7 @@ export class WorkplanStore {
       `# Handoff Workplan: ${wp.label}`,
       `Project: ${wp.projectName} (${wp.projectId}) — ${wp.root}`,
       `task_id: ${wp.id} | Status sebelum resume: ${previousStatus}${previousFreezeReason ? ` (${previousFreezeReason})` : ""} | handoff ke-${wp.handoffCount}`,
+      `Dibuat oleh: ${wp.createdByAgent ?? "legacy/unknown"} | Ditugaskan ke: ${wp.assignedAgent ?? "belum ditentukan"}`,
       wp.goal && wp.goal !== wp.label ? `Tujuan: ${wp.goal}` : "",
       `Progres: ${c.done}/${c.total} step selesai${c.blocked ? ` (${c.blocked} blocked)` : ""} | Total file tersentuh: ${wp.touchedFiles.length}`,
       `Titik pulih: baseline=${wp.baselineCheckpointId ?? "(tidak ada)"} · milestone hijau=${wp.lastGreenMilestoneId ?? "(belum ada)"} · freeze=${wp.freezeCheckpointId ?? "(tidak ada)"} · HEAD awal=${wp.gitHeadAtStart ?? "-"}`,
@@ -788,6 +877,7 @@ export class WorkplanStore {
       const c = stepCounts(this.active.steps);
       lines.push(`# Workplan AKTIF (${this.projectName}): ${this.active.label}`);
       lines.push(`task_id: ${this.active.id} | status: ${this.active.status}${this.active.freezeReason ? ` (${this.active.freezeReason})` : ""} | progres: ${c.done}/${c.total}`);
+      lines.push(`Dibuat oleh: ${this.active.createdByAgent ?? "legacy/unknown"} | Ditugaskan ke: ${this.active.assignedAgent ?? "belum ditentukan"}`);
       lines.push(`File tersentuh (${this.active.touchedFiles.length}): ${this.active.touchedFiles.join(", ") || "(tidak ada)"}`);
       if (this.active.nextAction) lines.push(`Aksi berikutnya: ${this.active.nextAction}`);
       lines.push("Panggil resume_task untuk melanjutkan workplan aktif ini.");

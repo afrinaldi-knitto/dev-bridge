@@ -110,6 +110,7 @@ export class FileService {
       autoCheckpoint?: boolean;
       activeTask?: () => { id: string; stepId?: string } | null;
       autoBackupOnActiveTask?: () => boolean;
+      beforeWrite?: (relPath: string, source: "agent" | "ui") => void;
     },
   ) {}
   /** Backup saat ada workplan aktif (terikat taskId) atau bila autoCheckpoint aktif. */
@@ -133,6 +134,11 @@ export class FileService {
     return this.opts.denylist;
   }
 
+  /** Path relatif kanonis setelah melewati guard root/symlink yang sama dengan operasi file. */
+  async canonicalPath(userPath: string): Promise<string> {
+    return this.rel(await this.safe(userPath));
+  }
+
   private async safe(p: string) {
     const { abs, realRoot } = await resolveSafeDetailed(this.root, p, this.denylist);
     // Cache realRoot bentuk-panjang dari resolveSafe: di Windows root yang
@@ -147,13 +153,15 @@ export class FileService {
   }
   private assertWritable(rel: string, source: "agent" | "ui" = "agent") {
     if (isWriteDenied(rel)) throw new ToolError("DENIED_PATH", `penulisan ke ${rel} dilarang`);
-    // Config keamanan TIDAK boleh ditulis langsung oleh agent — hanya lewat
-    // register_task/unregister_task (terpisah, default policy ask) atau pemilik via UI/editor.
-    if (source === "agent" && rel.toLowerCase() === "devbridge.config.json") {
-      throw new ToolError("DENIED_PATH", "penulisan devbridge.config.json dilarang untuk agent", {
-        hint: "Gunakan register_task untuk menambah task, atau biarkan pemilik mengubah config di UI/editor. securityProfile/policy tidak bisa diubah agent saat runtime.",
+    // Config keamanan & definisi MCP TIDAK boleh ditulis langsung oleh agent — hanya lewat
+    // register_task/unregister_task atau pemilik via UI/editor.
+    const lower = rel.toLowerCase();
+    if (source === "agent" && (lower === "devbridge.config.json" || lower === ".mcp.json")) {
+      throw new ToolError("DENIED_PATH", `penulisan ${rel} dilarang untuk agent`, {
+        hint: "File konfigurasi keamanan/MCP hanya boleh diubah oleh pemilik di UI/editor.",
       });
     }
+    this.opts.beforeWrite?.(rel, source);
   }
   private emit(rel: string, version?: string, source: "agent" | "ui" | "external" = "agent") {
     this.opts.bus.emitEvent({ type: "file.changed", path: rel, version, source });

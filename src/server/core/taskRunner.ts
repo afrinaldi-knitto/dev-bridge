@@ -122,6 +122,13 @@ export class TaskRunner {
     return this.jobs.get(id);
   }
 
+  /** Job yang proses anaknya masih hidup; dipakai sebagai guard sebelum pindah root. */
+  runningJobs(): { id: string; task: string }[] {
+    return [...this.jobs.values()]
+      .filter((job) => job.child?.exitCode === null && job.child?.signalCode === null)
+      .map(({ id, task }) => ({ id, task }));
+  }
+
   /**
    * Snapshot hemat-token: output hanya dikirim SATU kali (bukan penuh + tail duplikat).
    * since=0  -> hanya 8000 char terakhir (tail) + outputBytes agar agent tahu totalnya.

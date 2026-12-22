@@ -26,6 +26,9 @@ export async function startDevBridge(opts: {
   hostname?: string;
   withWatcher?: boolean;
   launchKey?: string;
+  mcpGlobalFile?: string;
+  mcpTrustFile?: string;
+  vaultFile?: string;
 }): Promise<StartedDevBridge> {
   const port = opts.port ?? 7777;
   // Kanonikalisasi root (realpath) sejak awal: path pendek Windows 8.3 vs path
@@ -43,7 +46,16 @@ export async function startDevBridge(opts: {
   projectConfig.tasks = { ...defaults, ...projectConfig.tasks };
   const token = await loadOrCreateToken();
   const launchKey = opts.launchKey ?? randomBytes(24).toString("base64url");
-  const ctx = createContext({ root, config: projectConfig, token, port, projectName });
+  const ctx = createContext({
+    root,
+    config: projectConfig,
+    token,
+    port,
+    projectName,
+    mcpGlobalFile: opts.mcpGlobalFile,
+    mcpTrustFile: opts.mcpTrustFile,
+    vaultFile: opts.vaultFile,
+  });
   await ctx.workplans.load().catch(() => {});
   const app = createApp(ctx, { launchKey });
   let server: Server = createServer(app);
@@ -108,10 +120,17 @@ export async function startDevBridge(opts: {
       try { ctx.tasks.cancelAll(); } catch { /* abaikan */ }
       try {
         await Promise.race([
+          ctx.mcpBridge.closeAll(3000),
+          new Promise((r) => setTimeout(r, 3200).unref?.()),
+        ]);
+      } catch { /* abaikan */ }
+      try {
+        await Promise.race([
           ctx.watcher?.close() ?? Promise.resolve(),
           new Promise((r) => setTimeout(r, 2000).unref?.()),
         ]);
       } catch { /* abaikan */ }
+      try { ctx.dispose(); } catch { /* abaikan */ }
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => { if (!done) { done = true; resolve(); } };

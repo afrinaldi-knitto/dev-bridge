@@ -11,9 +11,16 @@ const PATTERNS: RegExp[] = [
 export function redactSecrets(text: string): string {
   let out = text;
   for (const p of PATTERNS) {
-    out = out.replace(p, (_m, g1, g2, g3) => {
-      if (typeof g2 === "string") return `${g1}[REDACTED]${g3 ?? '"'}`; // pola JSON: g1=prefix s.d. kutip buka nilai
-      return g1 ? `${g1}[REDACTED]` : "[REDACTED]";
+    out = out.replace(p, (...args) => {
+      // args: [match, ...captureGroups, offset(number), input(string)]
+      const caps = args.slice(1, -2);
+      if (caps.length >= 3 && typeof caps[0] === "string" && typeof caps[2] === "string") {
+        return `${caps[0]}[REDACTED]${caps[2]}`;
+      }
+      if (caps.length >= 1 && typeof caps[0] === "string") {
+        return `${caps[0]}[REDACTED]`;
+      }
+      return "[REDACTED]";
     });
   }
   return out;

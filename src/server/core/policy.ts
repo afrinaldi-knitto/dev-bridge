@@ -18,6 +18,7 @@ const MUTATING = new Set([
   "write_binary_file", "begin_binary_upload", "append_binary_chunk",
   "commit_binary_upload", "abort_binary_upload",
   "register_task", "unregister_task",
+  "acquire_file_lock", "release_file_lock", "handoff_workplan",
   "run_command", "run_shell",
 ]);
 
@@ -126,5 +127,40 @@ export class PolicyEngine {
     if (mode === "allow") return;
     if (mode === "deny") throw new ToolError("APPROVAL_DENIED", `Tool ${tool} dinonaktifkan oleh policy.`);
     await this.awaitApproval(tool, detail, timeoutMs);
+  }
+
+  /**
+   * Gerbang policy untuk tool MCP eksternal (`ext__<server>__<tool>`).
+   * - Kill switch menolak semua tool eksternal non-readOnly.
+   * - Prioritas policy: mcp:<server>:<tool> -> toolPolicy[tool] -> mcp:<server> -> default (readOnlyHint ? allow : ask).
+   */
+  async checkExternalMcp(opts: {
+    server: string;
+    tool: string;
+    readOnlyHint: boolean;
+    readOnlyPolicy?: "allow" | "ask";
+    mutatingPolicy?: "ask" | "deny";
+    toolPolicy?: Record<string, PolicyValue>;
+    detail: string;
+    timeoutMs?: number;
+  }): Promise<void> {
+    if (this.killSwitch && !opts.readOnlyHint) {
+      throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: panggilan mutasi MCP eksternal ditolak.", {
+        hint: "Matikan kill switch di UI bila ingin melanjutkan.",
+      });
+    }
+    const perToolKey = `mcp:${opts.server}:${opts.tool}`;
+    const perServerKey = `mcp:${opts.server}`;
+    const mode: PolicyValue =
+      this.policy[perToolKey] ??
+      opts.toolPolicy?.[opts.tool] ??
+      this.policy[perServerKey] ??
+      (opts.readOnlyHint ? (opts.readOnlyPolicy ?? "allow") : (opts.mutatingPolicy ?? "ask"));
+
+    if (mode === "allow") return;
+    if (mode === "deny") {
+      throw new ToolError("APPROVAL_DENIED", `Tool MCP eksternal ${opts.server}:${opts.tool} ditolak oleh policy.`);
+    }
+    await this.awaitApproval(`mcp:${opts.server}:${opts.tool}`, opts.detail, opts.timeoutMs ?? 45_000);
   }
 }

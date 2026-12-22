@@ -59,6 +59,57 @@ export const WorkplanConfigSchema = z.object({
 });
 export type WorkplanConfig = z.infer<typeof WorkplanConfigSchema>;
 
+export const McpServerNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/, "nama server MCP harus alfanumerik/_/- (maks 32 karakter)")
+  .refine((s) => !s.includes("__"), "nama server MCP tidak boleh mengandung '__'");
+
+const McpHttpUrlSchema = z
+  .string()
+  .url("URL MCP tidak valid")
+  .refine((u) => {
+    try {
+      const proto = new URL(u).protocol;
+      return proto === "http:" || proto === "https:";
+    } catch {
+      return false;
+    }
+  }, "URL MCP hanya mendukung skema http:// atau https://");
+
+const McpBaseServerFields = {
+  enabled: z.boolean().default(true).optional(),
+  timeoutMs: z.number().int().min(1_000).max(180_000).optional(),
+  description: z.string().max(400).optional(),
+  // Default sesuai keputusan pemilik: tool readOnlyHint=true langsung allow, selainnya ask.
+  readOnlyPolicy: z.enum(["allow", "ask"]).optional(),
+  mutatingPolicy: z.enum(["ask", "deny"]).optional(),
+  toolPolicy: z.record(z.string(), PolicyValue).optional(),
+};
+
+export const McpStdioServerSchema = z.object({
+  transport: z.literal("stdio"),
+  command: z.string().min(1).max(512),
+  args: z.array(z.string().max(1024)).max(64).default([]).optional(),
+  cwd: z.string().min(1).max(1024).optional(),
+  env: z.record(z.string(), z.string().max(16_384)).optional(),
+  ...McpBaseServerFields,
+});
+
+export const McpHttpServerSchema = z.object({
+  transport: z.enum(["http", "sse"]),
+  url: McpHttpUrlSchema,
+  headers: z.record(z.string(), z.string().max(16_384)).optional(),
+  // Hanya relevan untuk transport "http": fallback otomatis ke SSE bila server tidak mendukung Streamable HTTP.
+  fallbackSse: z.boolean().optional(),
+  ...McpBaseServerFields,
+});
+
+export const McpServerDefSchema = z.discriminatedUnion("transport", [
+  McpStdioServerSchema,
+  McpHttpServerSchema,
+]);
+export type McpServerDef = z.infer<typeof McpServerDefSchema>;
+
 export const ProjectConfigSchema = z.object({
   // false (default): edit LANGSUNG ke file sasaran, tanpa backup otomatis.
   // true: backup per-file ke .devbridge/backups sebelum mutasi pertama per sesi.
@@ -78,6 +129,8 @@ export const ProjectConfigSchema = z.object({
   // false: matikan jalur secret-path /mcp/<token> (token ikut terekam di log URL; default true hanya untuk kompatibilitas).
   allowSecretPath: z.boolean().optional(),
   tasks: z.record(z.string(), TaskDefSchema).default({}),
+  // Definisi server MCP eksternal scope project (wajib disetujui pemilik di UI sebelum aktif).
+  mcpServers: z.record(z.string(), McpServerDefSchema).optional(),
   policy: z.record(z.string(), PolicyValue).default({}),
   limits: z
     .object({

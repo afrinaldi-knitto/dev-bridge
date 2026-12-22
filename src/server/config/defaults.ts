@@ -15,6 +15,7 @@ export const DEFAULT_DENYLIST: string[] = [
 
 export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   get_project_info: "allow",
+  list_mcp_servers: "allow",
   discover_tools: "allow",
   describe_tool: "allow",
   invoke_tool: "allow",

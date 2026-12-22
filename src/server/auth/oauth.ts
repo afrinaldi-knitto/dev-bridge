@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { redactSecrets } from "../util/redact.js";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { globalConfigDir } from "./token.js";
@@ -38,6 +39,7 @@ export interface OAuthClient {
   redirectUris: string[];
   source: "static" | "dynamic";
   createdAt: string;
+  clientName?: string;
   /** Client dinamis hanya boleh client_credentials bila pemilik mesin menyetujuinya di UI. */
   approved?: boolean;
 }
@@ -185,7 +187,7 @@ export class OAuthService {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  registerClient(meta: { redirect_uris?: unknown; scope?: unknown }): { client_id: string; client_secret: string; redirect_uris: string[] } {
+  registerClient(meta: { redirect_uris?: unknown; scope?: unknown; client_name?: unknown }): { client_id: string; client_secret: string; redirect_uris: string[]; client_name?: string } {
     const urisRaw = Array.isArray(meta.redirect_uris) ? meta.redirect_uris.filter((x): x is string => typeof x === "string") : [];
     if (urisRaw.length === 0) throw new OAuthError("invalid_redirect_uri", 400, "redirect_uris wajib diisi (maks 16).");
     if (urisRaw.length > 16) throw new OAuthError("invalid_redirect_uri", 400, "redirect_uris maks 16.");
@@ -203,16 +205,20 @@ export class OAuthService {
     this.prune();
     const clientId = `dyn_${rand(12)}`;
     const clientSecret = rand(32);
+    const clientName = typeof meta.client_name === "string"
+      ? redactSecrets(meta.client_name).replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80) || undefined
+      : undefined;
     this.clients.set(clientId, {
       clientId,
       secretHash: hash(clientSecret),
       redirectUris: urisRaw,
       source: "dynamic",
       createdAt: new Date().toISOString(),
+      clientName,
       approved: false,
     });
     this.persistClients();
-    return { client_id: clientId, client_secret: clientSecret, redirect_uris: urisRaw };
+    return { client_id: clientId, client_secret: clientSecret, redirect_uris: urisRaw, ...(clientName ? { client_name: clientName } : {}) };
   }
 
   /** Daftar client untuk panel UI lokal (tanpa secret/hash). */
@@ -486,6 +492,15 @@ export class OAuthService {
       return false;
     }
     return true;
+  }
+
+  /** Principal stabil untuk request MCP; hanya dipanggil setelah token lolos validasi. */
+  agentIdentityForAccessToken(token: string): { id: string; label: string } | null {
+    if (!this.isAccessTokenValid(token)) return null;
+    const rec = this.accessTokens.get(hash(token));
+    if (!rec) return null;
+    const client = this.findClient(rec.clientId);
+    return { id: `oauth:${rec.clientId}`, label: client?.clientName || `OAuth client ${rec.clientId}` };
   }
 
   revoke(token: string) {

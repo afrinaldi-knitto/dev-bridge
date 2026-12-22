@@ -44,6 +44,7 @@ export async function loadProjectConfig(root: string): Promise<ProjectConfig> {
     oauthEnabled: p.oauthEnabled ?? true,
     allowSecretPath: p.allowSecretPath ?? true,
     tasks: p.tasks ?? {},
+    mcpServers: p.mcpServers ?? {},
     policy: { ...DEFAULT_POLICY, ...(p.policy ?? {}) },
     limits: { ...DEFAULT_LIMITS, ...(p.limits ?? {}) },
     denylist: [...DEFAULT_DENYLIST, ...(p.denylist ?? [])],

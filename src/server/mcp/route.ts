@@ -15,7 +15,17 @@ function mcpAuth(ctx: Ctx) {
   return (req: Request, res: Response, next: NextFunction) => {
     const h = req.get("authorization") ?? "";
     const given = h.startsWith("Bearer ") ? h.slice(7).trim() : "";
-    if (given && (tokenMatches(given, ctx.token) || ctx.oauth.isAccessTokenValid(given))) return next();
+    if (given && tokenMatches(given, ctx.token)) {
+      res.locals.devbridgeAgent = { id: "static:shared", label: "Shared static bearer" };
+      return next();
+    }
+    if (given) {
+      const identity = ctx.oauth.agentIdentityForAccessToken(given);
+      if (identity) {
+        res.locals.devbridgeAgent = identity;
+        return next();
+      }
+    }
     if (ctx.oauth.enabled) {
       res.set("WWW-Authenticate", `Bearer resource_metadata="${originOf(req)}/.well-known/oauth-protected-resource", scope="mcp"`);
     }
@@ -54,17 +64,20 @@ function rateLimit(maxPerMin = 300) {
  */
 export function mountMcp(app: Express, ctx: Ctx) {
   const handler = async (req: Request, res: Response) => {
-    const server = buildServer(ctx);
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: undefined, // stateless
-      enableJsonResponse: true, // hindari SSE lewat tunnel
+    const identity = res.locals.devbridgeAgent as { id: string; label: string } | undefined;
+    await ctx.agents.withAgent(identity ?? { id: "static:shared", label: "Shared static bearer" }, async () => {
+      const server = buildServer(ctx);
+      const transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: undefined, // stateless
+        enableJsonResponse: true, // hindari SSE lewat tunnel
+      });
+      res.on("close", () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
     });
-    res.on("close", () => {
-      transport.close().catch(() => {});
-      server.close().catch(() => {});
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, req.body);
   };
   // 16mb: menampung write_binary_file satu panggilan (base64 ±33% lebih besar dari binernya)
   // dan chunk upload biner; upload besar tetap lewat jalur chunked yang berurutan.
@@ -74,7 +87,7 @@ export function mountMcp(app: Express, ctx: Ctx) {
   // Fallback secret-path: /mcp/<token>
   app.post("/mcp/:secret", rateLimit(), (req, res, next) => {
     if (ctx.config.allowSecretPath === false) return res.status(404).json({ error: "not_found", hint: "Secret-path dimatikan (allowSecretPath=false). Gunakan header Authorization Bearer atau OAuth." });
-    if (req.params.secret && tokenMatches(req.params.secret, ctx.token)) return next();
+    if (req.params.secret && tokenMatches(req.params.secret, ctx.token)) { res.locals.devbridgeAgent = { id: "static:shared", label: "Shared static bearer" }; return next(); }
     return res.status(401).json({ error: "unauthorized" });
   }, json, handler);
   // GET probe (validator connector/browser): balas 200 info server agar validasi

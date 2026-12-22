@@ -109,6 +109,11 @@
   .item .item-actions { display:flex; gap:6px; margin-top:6px; }
   .item .item-actions .btn { flex:1; height:22px; font-size:10px; }
   .agent-context { font-size:11px; color:var(--purple); display:flex; align-items:center; gap:6px; }
+  .agent-roster { display:flex; flex-direction:column; gap:5px; margin-top:8px; max-height:220px; overflow:auto; }
+  .agent-roster-item { padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#0F1522; font-size:10px; }
+  .agent-roster-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .agent-roster-name { color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; }
+  .agent-roster-meta,.agent-roster-history { color:var(--faint); font-size:9px; word-break:break-word; margin-top:3px; }
   .activity-list { display:flex; flex-direction:column; gap:3px; font-size:10px; }
   .activity-list div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .card-scroll { overflow-y:auto; overscroll-behavior:contain; padding-right:4px; scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }
@@ -148,6 +153,23 @@
   .wp-meta { font-size:9px; color:var(--faint); line-height:1.5; }
   .wp-hist-item { padding:4px 0; border-top:1px solid var(--line); font-size:10px; line-height:1.4; color:#C9D1D9; }
   .wp-hist-item:first-child { border-top:0; }
+  .mcp-list { display:flex; flex-direction:column; gap:5px; max-height:200px; }
+  .mcp-item { padding:6px 8px; border-radius:6px; background:#0F1522; border:1px solid var(--line); display:flex; flex-direction:column; gap:4px; }
+  .mcp-item.untrusted { border-color:rgba(210,153,34,.5); }
+  .mcp-item.error { border-color:rgba(248,81,73,.45); }
+  .mcp-head { display:flex; align-items:center; gap:5px; font-size:11px; min-width:0; }
+  .mcp-name { font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mcp-tag { flex:none; font-size:9px; padding:1px 5px; border-radius:999px; background:#1B2434; color:var(--mut); text-transform:uppercase; letter-spacing:.04em; }
+  .mcp-tag.ok { background:var(--ok-bg); color:var(--ok-t); }
+  .mcp-tag.warn { background:rgba(210,153,34,.16); color:var(--warn); }
+  .mcp-tag.bad { background:var(--bad-bg); color:var(--bad-t); }
+  .mcp-tag.acc { background:var(--acc-bg); color:var(--acc); }
+  .mcp-meta { font-size:9px; color:var(--faint); word-break:break-word; }
+  .mcp-err { font-size:9px; color:var(--bad-t); word-break:break-word; }
+  .mcp-form { display:flex; flex-direction:column; gap:10px; margin-top:14px; }
+  .mcp-form label { display:flex; flex-direction:column; gap:4px; font-size:11px; color:var(--mut); }
+  .mcp-form input, .mcp-form select, .mcp-form textarea { background:#0E1420; border:1px solid var(--line); border-radius:7px; color:var(--text); padding:7px 10px; font:11px Consolas,monospace; outline:none; }
+  .mcp-form-row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   .confirm-icon.ok { background:var(--ok-bg); color:var(--ok-t); }
   .empty { color:var(--faint); font-size:11px; }
 
@@ -314,9 +336,17 @@
       <div class="muted small">Read-only — hanya diperbarui oleh agent.</div>
     </section>
 
+    <section class="card" id="mcpCard">
+      <div class="card-title">MCP Eksternal <span class="count" id="mcpCount"></span><span class="spacer"></span><button type="button" id="mcpAddBtn" class="btn sm">Tambah</button></div>
+      <div id="mcpImportBanner" class="small" style="color:var(--warn)" hidden></div>
+      <div id="mcpList" class="mcp-list card-scroll small"><div class="empty">Belum ada server MCP eksternal.</div></div>
+      <div class="muted small">Global &amp; project · auth HTTP via <code>vault:NAMA</code>.</div>
+    </section>
+
     <section class="card">
       <div class="card-title">Agent</div>
       <div class="agent-context"><span class="dot" id="agentDot"></span><span id="agentContext">Agent idle — belum ada aktivitas</span></div>
+      <div id="agentRoster" class="agent-roster"><div class="empty">Belum ada agent terhubung.</div></div>
       <div id="agentActivity" class="muted small mono"></div>
     </section>
 
@@ -379,6 +409,43 @@
   </div>
 </dialog>
 
+<dialog id="mcpDlg" class="confirm-dlg">
+  <div class="confirm-card">
+    <div class="confirm-head">
+      <div class="confirm-icon ok">+</div>
+      <div>
+        <h3>Tambah server MCP eksternal</h3>
+        <p class="muted">Gunakan referensi <code>vault:NAMA</code> untuk token/API key — nilai rahasia tidak disimpan polos di repo.</p>
+      </div>
+    </div>
+    <form id="mcpForm" class="mcp-form">
+      <div class="mcp-form-row">
+        <label>Nama server<input id="mcpName" placeholder="mis. api-gateway" required /></label>
+        <label>Scope<select id="mcpScope"><option value="global">Global (semua project)</option><option value="project">Project ini saja</option></select></label>
+      </div>
+      <div class="mcp-form-row">
+        <label>Transport<select id="mcpTransport"><option value="http">HTTP (Streamable HTTP)</option><option value="sse">SSE</option><option value="stdio">STDIO (proses lokal)</option></select></label>
+        <label>Vault tersedia<input id="mcpVaultHint" readonly value="(memuat…)" /></label>
+      </div>
+      <div id="mcpHttpFields" class="mcp-form" style="margin-top:0">
+        <label>URL endpoint<input id="mcpUrl" placeholder="https://example.com/mcp" /></label>
+        <label>Headers (satu per baris: Kunci: Nilai)<textarea id="mcpHeaders" rows="2" placeholder="Authorization: Bearer vault:MY_MCP_TOKEN"></textarea></label>
+        <label style="flex-direction:row;align-items:center;gap:6px"><input type="checkbox" id="mcpFallbackSse" /> Fallback otomatis ke SSE bila server tidak mendukung Streamable HTTP</label>
+      </div>
+      <div id="mcpStdioFields" class="mcp-form" style="margin-top:0" hidden>
+        <label>Command<input id="mcpCmd" placeholder="npx atau node" /></label>
+        <label>Args (satu per baris)<textarea id="mcpArgs" rows="2" placeholder="-y&#10;@scope/mcp-server"></textarea></label>
+        <label>Env (satu per baris: NAMA=NILAI)<textarea id="mcpEnv" rows="2" placeholder="API_KEY=vault:MY_MCP_KEY"></textarea></label>
+      </div>
+      <div id="mcpFormErr" class="mcp-err" hidden></div>
+      <div class="confirm-actions" style="margin-top:6px">
+        <button type="button" id="mcpCancelBtn" class="btn">Batal</button>
+        <button type="submit" id="mcpSaveBtn" class="btn primary">Simpan &amp; aktifkan</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+
 <dialog id="connectDlg" class="connect-dlg">
   <div class="connect-wrap">
     <div class="connect-card">
@@ -393,17 +460,17 @@
           <button id="connectBrowse" class="btn">Ubah</button>
         </div>
         <div id="connectBrowseMsg" class="small" style="margin-top:4px;color:var(--bad-t)" hidden></div>
-        <div class="muted small" style="margin-top:6px">Mengubah root akan memulai ulang DevBridge pada port yang sama dengan kunci UI baru.</div>
+        <div class="muted small" style="margin-top:6px">Mengganti root hanya mengganti runtime project. DevBridge, URL publik, dan proses Quick Tunnel tetap hidup tanpa restart.</div>
       </div>
 
       <div class="step">
-        <div class="step-title">2 · Tunnel publik</div>
-        <div class="tunnel-options">
+        <div class="step-title">2 · Tunnel publik (tetap aktif)</div>
+        <div class="tunnel-options" hidden>
           <button class="option" data-tunnel="quick">Quick Tunnel<br><small>URL acak tiap start</small></button>
           <button class="option" data-tunnel="named">Named Tunnel<br><small>URL tetap</small></button>
           <button class="option" data-tunnel="off">Off<br><small>Hanya lokal 127.0.0.1</small></button>
         </div>
-        <div id="namedFields" hidden style="display:flex;gap:8px;margin-top:10px">
+        <div id="namedFields" hidden style="display:none;gap:8px;margin-top:10px">
           <input id="tunnelName" class="mono" placeholder="nama tunnel (devbridge)" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
           <input id="tunnelHost" class="mono" placeholder="mcp.domainmu.com" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
         </div>
@@ -429,7 +496,7 @@
 
       <div class="connect-actions">
         <button id="connectTest" class="btn">Test koneksi</button>
-        <button id="connectApply" class="btn" style="flex:1;background:var(--acc);border-color:var(--acc);color:#fff">Terapkan &amp; mulai ulang</button>
+        <button id="connectApply" class="btn" style="flex:1;background:var(--acc);border-color:var(--acc);color:#fff">Ganti project tanpa restart tunnel</button>
         <button id="connectClose" class="btn">Tutup</button>
       </div>
       <div id="connectOut" class="small mono" style="margin-top:10px"></div>
@@ -750,6 +817,23 @@ function renderAgentStatus(s) {
 async function loadAgentStatus(initial = false) {
   try { renderAgentStatus(await api("/api/agent-status")); } catch (e) {}
 }
+function renderAgents(agents) {
+  const root = $("#agentRoster");
+  if (!root) return;
+  root.innerHTML = "";
+  if (!agents?.length) { root.innerHTML = '<span class="empty">Belum ada agent terhubung.</span>'; return; }
+  for (const agent of agents.slice(0, 12)) {
+    const item = document.createElement("div");
+    item.className = "agent-roster-item";
+    const active = agent.lastSeenAt && Date.now() - Date.parse(agent.lastSeenAt) < 30000;
+    const history = (agent.history || []).slice(-3).reverse().map((h) => `${esc(h.tool)}: ${esc(h.summary)} · ${ago(h.at)}`).join("<br>");
+    item.innerHTML = `<div class="agent-roster-head"><span class="agent-roster-name">${esc(agent.label || agent.id)}</span><span class="mcp-tag ${active ? "ok" : ""}">${active ? "aktif" : "idle"}</span></div><div class="agent-roster-meta">${esc(agent.id)} · ${esc(agent.statusLabel || agent.phase || "idle")}${agent.currentWorkplanId ? " · workplan " + esc(agent.currentWorkplanId.slice(0,8)) : ""}</div>${history ? `<div class="agent-roster-history">${history}</div>` : ""}`;
+    root.appendChild(item);
+  }
+}
+async function loadAgents() {
+  try { const data = await api("/api/agents"); renderAgents(data.agents || []); } catch (e) {}
+}
 async function renderCheckpoints() {
   try {
     const c = await api("/api/checkpoints");
@@ -903,10 +987,184 @@ async function renderWorkplan() {
     if (btn) btn.onclick = () => copyWithFeedback(btn, promptText, "Salin Prompt Handoff");
   } catch (e) {}
 }
+let mcpVaultKeysCache = [];
+function parseKvLines(text, sep) {
+  const out = {};
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const i = line.indexOf(sep);
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim();
+    const v = line.slice(i + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+async function renderMcpServers() {
+  try {
+    const data = await api("/api/mcp/servers");
+    const listEl = $("#mcpList");
+    const countEl = $("#mcpCount");
+    const bannerEl = $("#mcpImportBanner");
+    if (!listEl || !countEl || !bannerEl) return;
+    const servers = Array.isArray(data.servers) ? data.servers : [];
+    mcpVaultKeysCache = Array.isArray(data.vaultKeys) ? data.vaultKeys : [];
+    countEl.textContent = servers.length ? String(servers.length) : "";
+    if (data.importScan && data.importScan.found && data.importScan.count > 0) {
+      bannerEl.hidden = false;
+      bannerEl.innerHTML = `Ditemukan <b>${esc(data.importScan.count)}</b> kandidat di <code>.mcp.json</code>. <button type="button" id="mcpImportBtn" class="btn sm" style="margin-left:4px">Import (nonaktif dulu)</button>`;
+      const impBtn = $("#mcpImportBtn");
+      if (impBtn) {
+        impBtn.onclick = async () => {
+          try {
+            const preview = await api("/api/mcp/import/preview", { method: "POST" });
+            const names = (preview.candidates || []).map((c) => c.name);
+            openModal({
+              icon: "!",
+              title: "Import kandidat dari .mcp.json?",
+              sub: "Server diimpor dalam keadaan NONAKTIF dan belum di-trust. Anda bisa meninjau lalu mengaktifkannya satu per satu.",
+              bullets: names.map((n) => `${n} (scope project, nonaktif)`),
+              okText: "Import",
+              okClass: "btn primary",
+              onConfirm: async () => {
+                await api("/api/mcp/import/apply", { method: "POST", body: JSON.stringify({ names, scope: "project" }) });
+                await renderMcpServers();
+              },
+            });
+          } catch (e) { openNotice("Gagal memindai .mcp.json", e.message); }
+        };
+      }
+    } else {
+      bannerEl.hidden = true;
+      bannerEl.innerHTML = "";
+    }
+    if (!servers.length) {
+      listEl.innerHTML = `<div class="empty">Belum ada server MCP eksternal.</div>`;
+      return;
+    }
+    const statusTone = (s) => s === "connected" ? "ok" : s === "error" ? "bad" : (s === "untrusted" || s === "connecting") ? "warn" : "";
+    listEl.innerHTML = servers.map((s) => {
+      const target = s.transport === "stdio" ? s.def.command : s.def.url;
+      return `<div class="mcp-item ${esc(s.status)}">
+        <div class="mcp-head">
+          <span class="mcp-name" title="${esc(s.name)}">${esc(s.name)}</span>
+          <span class="mcp-tag acc">${esc(s.scope)}</span>
+          <span class="mcp-tag">${esc(s.transport)}</span>
+          <span class="spacer"></span>
+          <span class="mcp-tag ${statusTone(s.status)}">${esc(s.status)}</span>
+        </div>
+        <div class="mcp-meta mono">${esc(target || "")}${s.toolCount ? ` · ${s.toolCount} tool` : ""}${s.override ? " · override global" : ""}</div>
+        ${s.lastError ? `<div class="mcp-err">${esc(s.lastError)}</div>` : ""}
+        <div class="btn-row">
+          ${s.scope === "project" ? `<button type="button" class="btn sm" data-mcp-act="${s.trusted ? "revoke" : "trust"}" data-name="${esc(s.name)}">${s.trusted ? "Cabut izin" : "Izinkan"}</button>` : ""}
+          <button type="button" class="btn sm" data-mcp-act="toggle" data-name="${esc(s.name)}" data-enabled="${s.enabled ? "0" : "1"}">${s.enabled ? "Nonaktifkan" : "Aktifkan"}</button>
+          ${s.enabled && s.trusted ? `<button type="button" class="btn sm" data-mcp-act="reconnect" data-name="${esc(s.name)}">Uji</button>` : ""}
+          <button type="button" class="btn sm danger" data-mcp-act="remove" data-name="${esc(s.name)}" data-scope="${esc(s.scope)}">Hapus</button>
+        </div>
+      </div>`;
+    }).join("");
+    listEl.querySelectorAll("[data-mcp-act]").forEach((btn) => {
+      btn.onclick = async () => {
+        const act = btn.dataset.mcpAct;
+        const name = btn.dataset.name;
+        const scope = btn.dataset.scope;
+        try {
+          if (act === "trust" || act === "revoke") {
+            await api(`/api/mcp/servers/${encodeURIComponent(name)}/trust`, { method: "POST", body: JSON.stringify({ approve: act === "trust" }) });
+          } else if (act === "toggle") {
+            await api(`/api/mcp/servers/${encodeURIComponent(name)}/toggle`, { method: "POST", body: JSON.stringify({ enabled: btn.dataset.enabled === "1" }) });
+          } else if (act === "reconnect") {
+            btn.disabled = true;
+            btn.textContent = "…";
+            await api(`/api/mcp/servers/${encodeURIComponent(name)}/reconnect`, { method: "POST" });
+          } else if (act === "remove") {
+            openModal({
+              icon: "!",
+              title: `Hapus server MCP "${name}"?`,
+              sub: `Koneksi akan ditutup dan entri dihapus dari scope ${scope}.`,
+              bullets: [],
+              okText: "Hapus",
+              okClass: "btn danger",
+              onConfirm: async () => {
+                await api(`/api/mcp/servers/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`, { method: "DELETE" });
+                await renderMcpServers();
+              },
+            });
+            return;
+          }
+          await renderMcpServers();
+        } catch (e) {
+          openNotice("Aksi MCP gagal", e.message);
+          await renderMcpServers();
+        }
+      };
+    });
+  } catch (e) {}
+}
+(function initMcpDialog() {
+  const dlg = $("#mcpDlg");
+  const addBtn = $("#mcpAddBtn");
+  const cancelBtn = $("#mcpCancelBtn");
+  const form = $("#mcpForm");
+  const transportSel = $("#mcpTransport");
+  const httpFields = $("#mcpHttpFields");
+  const stdioFields = $("#mcpStdioFields");
+  const errEl = $("#mcpFormErr");
+  if (!dlg || !addBtn || !form || !transportSel) return;
+  const syncMode = () => {
+    const isStdio = transportSel.value === "stdio";
+    httpFields.hidden = isStdio;
+    stdioFields.hidden = !isStdio;
+  };
+  transportSel.onchange = syncMode;
+  addBtn.onclick = () => {
+    errEl.hidden = true;
+    errEl.textContent = "";
+    $("#mcpVaultHint").value = mcpVaultKeysCache.length ? mcpVaultKeysCache.join(", ") : "(belum ada kunci vault)";
+    syncMode();
+    dlg.showModal();
+  };
+  cancelBtn.onclick = () => dlg.close();
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    errEl.hidden = true;
+    const name = $("#mcpName").value.trim();
+    const scope = $("#mcpScope").value;
+    const transport = transportSel.value;
+    let def;
+    if (transport === "stdio") {
+      const cmd = $("#mcpCmd").value.trim();
+      const args = $("#mcpArgs").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const env = parseKvLines($("#mcpEnv").value, "=");
+      def = { transport: "stdio", command: cmd, args, ...(Object.keys(env).length ? { env } : {}), enabled: true };
+    } else {
+      const url = $("#mcpUrl").value.trim();
+      const headers = parseKvLines($("#mcpHeaders").value, ":");
+      def = {
+        transport,
+        url,
+        ...(Object.keys(headers).length ? { headers } : {}),
+        ...(transport === "http" && $("#mcpFallbackSse").checked ? { fallbackSse: true } : {}),
+        enabled: true,
+      };
+    }
+    try {
+      await api("/api/mcp/servers", { method: "POST", body: JSON.stringify({ name, scope, def }) });
+      form.reset();
+      dlg.close();
+      await renderMcpServers();
+    } catch (e) {
+      errEl.textContent = e.message || String(e);
+      errEl.hidden = false;
+    }
+  };
+})();
 async function refreshSide() {
   try { renderApprovals(await api("/api/approvals")); } catch (e) {}
   await renderOauthPending();
   await renderWorkplan();
+  await renderMcpServers();
   await renderCheckpoints();
   await renderActivity();
   await renderConnection();
@@ -1233,12 +1491,7 @@ $("#btabTasks").onclick = () => setBottomTab("tasks");
 $("#autoScroll").addEventListener("change", (e) => { autoScroll = e.target.checked; if (autoScroll) $("#taskOut").scrollTop = $("#taskOut").scrollHeight; });
 
 /* ---------------- Hubungkan chat ke project ---------------- */
-let connectTunnel = "off", connectPlatform = "claude";
-function setConnectTunnel(mode) {
-  connectTunnel = mode;
-  document.querySelectorAll(".tunnel-options .option").forEach((o) => o.classList.toggle("active", o.dataset.tunnel === mode));
-  $("#namedFields").hidden = mode !== "named";
-}
+let connectPlatform = "claude";
 function renderPlatform() {
   const url = conn.publicMcpUrl || conn.localMcpUrl || "-";
   const token = conn.token || "";
@@ -1256,7 +1509,6 @@ async function loadDoctor() {
 async function openConnect() {
   if (!conn.tunnel) { try { await renderConnection(); } catch (e) {} }
   $("#connectRoot").value = project.root || "";
-  setConnectTunnel(conn.tunnel?.mode || project.tunnel?.mode || "off");
   $("#connectUrl").textContent = conn.tunnel?.publicUrl || "-";
   $("#connectDot").className = "dot " + (conn.tunnel?.status === "connected" ? "on" : conn.tunnel?.status === "starting" ? "mid" : conn.tunnel?.status === "failed" ? "bad" : "");
   $("#sessionInfo").innerHTML = `MCP lokal:<br><span style="color:#C9D1D9">${esc(conn.localMcpUrl || "-")}</span><br>Tunnel: <b>${esc(conn.tunnel?.status || "off")}</b>`;
@@ -1293,7 +1545,6 @@ $("#connectBrowse").onclick = async () => {
     b.textContent = old;
   }
 };
-document.querySelectorAll(".tunnel-options .option").forEach((o) => { o.onclick = () => setConnectTunnel(o.dataset.tunnel); });
 document.querySelectorAll(".platform-tabs .tab").forEach((t) => {
   t.onclick = () => {
     connectPlatform = t.dataset.platform;
@@ -1316,18 +1567,18 @@ $("#connectApply").onclick = async () => {
   if (!root) { $("#connectOut").textContent = "Isi folder project dulu."; return; }
   const btn = $("#connectApply");
   btn.disabled = true;
-  btn.textContent = "Memulai ulang…";
+  btn.textContent = "Mengganti project…";
   $("#connectOut").textContent = "";
   try {
-    const r = await api("/api/system/relaunch", {
+    const r = await api("/api/project/switch", {
       method: "POST",
-      body: JSON.stringify({ root, tunnel: connectTunnel, name: $("#tunnelName").value.trim() || undefined, hostname: $("#tunnelHost").value.trim() || undefined }),
+      body: JSON.stringify({ root }),
     });
-    $("#connectOut").innerHTML = `<span style="color:var(--ok-t)">DevBridge dimulai ulang. Mengalihkan ke ${esc(r.url)}…</span>`;
-    setTimeout(() => { location.href = r.url; }, 3500);
+    $("#connectOut").innerHTML = `<span style="color:var(--ok-t)">Project aktif: ${esc(r.projectName)}. Tunnel tetap ${esc(r.tunnel?.status || "berjalan")} — URL tidak berubah. Memuat ulang panel…</span>`;
+    setTimeout(() => { location.reload(); }, 900);
   } catch (e) {
     btn.disabled = false;
-    btn.textContent = "Terapkan & mulai ulang";
+    btn.textContent = "Ganti project tanpa restart tunnel";
     $("#connectOut").innerHTML = `<span style="color:var(--bad-t)">Gagal: ${esc(e.message || e.error || JSON.stringify(e))}</span>`;
   }
 };
@@ -1343,7 +1594,9 @@ try {
       if (e.path === selectedPath) loadDiff(e.path);
     }
     if (e.type === "agent.status") renderAgentStatus(e.status);
+    if (e.type === "agents.updated") renderAgents(e.agents || []);
     if (e.type === "workplan.updated") renderWorkplan();
+    if (e.type === "mcp.updated") renderMcpServers();
     if (e.type === "task.started") {
       upsertJob(e.jobId, { name: e.task || "Task", cmd: e.task || "", status: "running", startedAt: Date.now() });
       renderTasks(); renderTerminal();
@@ -1376,6 +1629,7 @@ loadProject();
 loadChanges();
 refreshSide();
 loadAgentStatus(true);
+loadAgents();
 if (new URLSearchParams(location.search).get("connect") === "1") setTimeout(openConnect, 800);
 setInterval(refreshSide, 8000);
 setInterval(() => {
