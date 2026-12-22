@@ -11,6 +11,17 @@ export interface ActivityEntry {
   ok: boolean;
   durationMs: number;
   error?: string;
+  /** Status aktual proses/job/verifikasi; berbeda dari keberhasilan pemanggilan tool. */
+  executionStatus?: string;
+  exitCode?: number | null;
+  jobId?: string;
+  command?: string;
+  evidenceSummary?: string;
+}
+
+/** Exit code nol saja belum cukup: proses harus benar-benar selesai dengan status done. */
+export function executionSucceeded(status: unknown, exitCode: unknown): boolean {
+  return status === "done" && exitCode === 0;
 }
 
 const MAX = 1000;
@@ -48,7 +59,13 @@ export class ActivityLog {
   }
 
   record(e: Omit<ActivityEntry, "ts">) {
-    const entry: ActivityEntry = { ...e, ts: new Date().toISOString(), argsSummary: redactSecrets(e.argsSummary).slice(0, 200) };
+    const entry: ActivityEntry = {
+      ...e,
+      ts: new Date().toISOString(),
+      argsSummary: redactSecrets(e.argsSummary).slice(0, 200),
+      ...(e.command !== undefined ? { command: redactSecrets(e.command).slice(0, 500) } : {}),
+      ...(e.evidenceSummary !== undefined ? { evidenceSummary: redactSecrets(e.evidenceSummary).slice(0, 1000) } : {}),
+    };
     this.entries.push(entry);
     if (this.entries.length > MAX) this.entries.splice(0, this.entries.length - MAX);
     this.bus?.emitEvent({ type: "activity", entry });

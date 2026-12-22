@@ -787,9 +787,15 @@ async function renderCheckpoints() {
 async function renderActivity() {
   try {
     const a = await api("/api/activity?limit=30");
-    $("#activity").innerHTML = a.entries.slice().reverse().map((e) =>
-      `<div title="${esc(e.tool)}">${e.ok ? '<span style="color:var(--ok-t)">✓</span>' : '<span style="color:var(--bad-t)">✗</span>'} <span class="faint">[${esc(e.source)}]</span> ${esc(e.tool)} <span class="faint">${e.durationMs}ms</span></div>`
-    ).join("") || '<span class="empty">(kosong)</span>';
+    $("#activity").innerHTML = a.entries.slice().reverse().map((e) => {
+      const pending = e.executionStatus === "running" || e.executionStatus === "incomplete";
+      const icon = pending ? "…" : e.ok ? "✓" : "✗";
+      const color = pending ? "var(--mut)" : e.ok ? "var(--ok-t)" : "var(--bad-t)";
+      const state = e.executionStatus ? ` · ${esc(e.executionStatus)}${e.exitCode != null ? ` · exit ${e.exitCode}` : ""}` : "";
+      const command = e.command ? ` · ${esc(e.command)}` : "";
+      const title = [e.tool, e.command, e.evidenceSummary].filter(Boolean).join(" · ");
+      return `<div title="${esc(title)}"><span style="color:${color}">${icon}</span> <span class="faint">[${esc(e.source)}]</span> ${esc(e.tool)}${state}${command} <span class="faint">${e.durationMs}ms</span></div>`;
+    }).join("") || '<span class="empty">(kosong)</span>';
   } catch (e) {}
 }
 async function renderConnection() {

@@ -206,6 +206,7 @@ Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
   "limits": { "maxBinaryBytes": 524288000, "maxChunkBytes": 1048576 },
   "autoCheckpoint": false,
   "securityProfile": "dev",
+  "mcpToolMode": "full",
   "verify": {
     "quick": [{ "task": "typecheck" }],
     "full": [{ "task": "typecheck" }, { "task": "test" }, { "task": "build" }]
@@ -221,6 +222,7 @@ Contoh ada di [examples/devbridge.config.json](examples/devbridge.config.json).
 - `autoVerify` — `true` (default): server otomatis menjalankan verify `quick` setelah batch edit agent (ter-debounce, tercatat di Activity Log); `false` mematikannya.
 - `env` per task — env tambahan proses anak; nilai `"vault:NAMA"` diambil dari vault lokal server (`~/.devbridge/vault.json`, dikelola lewat panel/API Vault) sehingga secret tidak pernah masuk prompt/output model.
 - `securityProfile` — `safe` | `dev` (default) | `full`: klasifikasi risiko `run_command`/`run_shell`/`run_task`. Baca read-only langsung jalan; pola risky (hapus/install/push/redirect tulis) menunggu approval; pola berbahaya (`rm -rf`, `curl | sh`, `push --force`) ditolak di safe/dev; pola katastrofik dan membaca rahasia (`.env`, kunci) selalu ditolak.
+- `mcpToolMode` — `full` (default, daftar tool lama tetap langsung tersedia) atau `compact` (schema tool ditunda melalui `discover_tools` / `describe_tool` / `invoke_tool`; perlu restart dan reconnect MCP). Detail lima lapisan, metrik byte, batas output, dan keamanan: [docs/MCP-OPTIMIZATION.md](docs/MCP-OPTIMIZATION.md).
 - `verify` — profil deterministik untuk tool `verify_project` (`quick`/`full`/`smoke`). Langkah boleh `{task}` atau `{cmd,args}`. Detail SOP: [docs/SOP.md](docs/SOP.md), rules project di `AGENTS.md`, skills di `.devbridge/skills/<nama>/SKILL.md`.
 - Config ini boleh tidak ada; agent bisa mendaftarkan task sendiri (`register_task`). Task, `limits`, `verify`, dan `denylist` dimuat ulang otomatis (live-reload); `securityProfile`/`policy` dari file hanya dibaca saat startup (perubahan dari panel UI tetap langsung berlaku), dan agent tidak bisa menulis file config ini secara langsung.
 
@@ -271,7 +273,8 @@ DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|
 - Secret untuk task disimpan di **vault lokal** `~/.devbridge/vault.json` (0600, di luar project) dan hanya dirujuk sebagai `vault:NAMA` — nilai tidak pernah dikirim ke model chat, output tool, atau UI (API hanya mengekspos daftar nama kunci).
 - Workplan & handoff disimpan **per-project** di `<root>/.devbridge/workplan/` (`active.json` + `history.json`, tetap disinkronkan ke `.devbridge/handoff.json`). Saat chat terputus, kena limit, server restart, atau Anda berganti project, workplan aktif dibekukan otomatis (idle 5 menit / saat shutdown / pindah project) lengkap dengan checkpoint delta sehingga model chat lain (Claude ↔ Gemini) bisa langsung melanjutkan lewat `resume_task`. Kartu **Workplan** di sidebar kanan bersifat **read-only** — hanya agent (dan siklus hidup otomatis server) yang mengubahnya. Edit agent juga memicu **auto-verify** server-side agar status sehat/rusak project selalu terlihat tanpa bergantung ingatan model.
 - File rahasia di `~/.devbridge/` ditulis dengan mode `0600`, dan agent tidak bisa menulis `devbridge.config.json` secara langsung — aturan keamanan tidak bisa diubah agent dari dalam sesi.
-- Semua aksi tercatat di Activity Log; checkpoint tersedia untuk rollback.
+- Semua aksi tercatat di Activity Log; untuk `run_command`, `run_task`, polling job, dan `verify_project`, ledger juga menyimpan status proses/verifikasi, exit code, job ID, perintah, serta ringkasan bukti. Status tool call diterima tidak disamakan dengan proses berhasil. Lihat `get_activity_log`.
+- Kebijakan anti-false-claims berlaku untuk semua model/role: dilarang mengaku sudah test/verify tanpa bukti; laporkan FAILED, NOT TESTED, BLOCKED, atau UNKNOWN secara terbuka. Mekanisme mencatat hasil yang bisa diamati, tetapi tidak dapat menjamin kebenaran setiap kalimat bebas model.
 
 Rincian model ancaman: [docs/security.md](docs/security.md).
 

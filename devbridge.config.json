@@ -1,5 +1,6 @@
 {
   "autoCheckpoint": true,
+  "mcpToolMode": "compact",
   "securityProfile": "full",
   "verify": {
     "quick": [{ "cmd": "npm", "args": ["run", "typecheck"] }],

@@ -38,6 +38,13 @@ perubahan tidak merusak project. UI lokal di `public/`, server di `src/server/`.
 - Shortcut yang disengaja harus diberi komentar `shortcut: <batas; pemicu review>` dan ditinjau saat audit.
 - Hemat konteks: baca hanya file relevan, gunakan ulang hasil yang masih valid, dan hindari analisis berulang.
 
+## Integritas laporan (WAJIB untuk semua agent)
+- Dilarang membuat self-claim tanpa bukti konkret: jangan mengaku sudah test, build, review, menjalankan, memperbaiki, atau memverifikasi jika tindakan itu tidak dilakukan.
+- Untuk command/task, tool call diterima bukan berarti proses berhasil. Pastikan status terminal `done` dan `exitCode: 0`; poll job yang masih `running`.
+- Gunakan `get_activity_log` sebagai evidence ledger. Laporkan perintah/tool, status aktual, exit code/job ID, cakupan, dan hal yang belum diverifikasi.
+- Bedakan VERIFIED, PARTIALLY VERIFIED, FAILED, NOT TESTED, BLOCKED, dan UNKNOWN. Jangan mengarang log/output atau mengklaim seluruh sistem work dari pengujian parsial.
+- Ungkapkan kegagalan, blocker, asumsi, keterbatasan, dan ketidakpastian. Kejujuran lebih penting daripada respons yang terdengar positif. No evidence, no claim.
+
 ## Konvensi
 - Bahasa kode, komentar, pesan error, dan dokumen: Indonesia.
 - Tool MCP baru: daftarkan di `buildServer.ts` dengan policy default di

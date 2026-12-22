@@ -15,6 +15,12 @@ export const DEFAULT_DENYLIST: string[] = [
 
 export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   get_project_info: "allow",
+  discover_tools: "allow",
+  describe_tool: "allow",
+  invoke_tool: "allow",
+  get_optimization_metrics: "allow",
+  search_and_read: "allow",
+  get_code_context: "allow",
   list_files: "allow",
   read_file: "allow",
   search: "allow",
@@ -72,6 +78,7 @@ export function defaultProjectConfig(): ProjectConfig {
     autoCheckpoint: false,
     autoVerify: true,
     securityProfile: "dev",
+    mcpToolMode: "full",
     oauthEnabled: true,
     tasks: {},
     policy: { ...DEFAULT_POLICY },

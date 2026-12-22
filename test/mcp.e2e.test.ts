@@ -78,6 +78,60 @@ describe("MCP e2e", () => {
     }
   });
 
+  it("compact discovery defers legacy schemas and dispatches through original validation/policy", async () => {
+    const compactRoot = path.join(tmpdir(), `devbridge-compact-${Date.now()}`);
+    await mkdir(compactRoot, { recursive: true });
+    await cp(fixtureSrc, compactRoot, { recursive: true });
+    await writeFile(path.join(compactRoot, "src", "long.ts"), "export const filler = 1;\n".repeat(100) + "export const lateSymbol = 2;", "utf8");
+    await writeFile(path.join(compactRoot, "devbridge.config.json"), JSON.stringify({ mcpToolMode: "compact", policy: { delete_path: "deny" } }), "utf8");
+    const compact = await startDevBridge({ root: compactRoot, port: 0, tunnel: "off", withWatcher: false });
+    const previousBase = base;
+    const previousToken = token;
+    base = `http://127.0.0.1:${compact.port}`;
+    token = compact.ctx.token;
+    try {
+      const listed = await rpc("tools/list", {});
+      const names = (listed.json.result.tools as any[]).map((tool) => tool.name);
+      expect(names).toEqual(expect.arrayContaining(["discover_tools", "describe_tool", "invoke_tool", "get_optimization_metrics"]));
+      expect(names).not.toContain("read_file");
+
+      const discovered = toolData(await rpc("tools/call", { name: "discover_tools", arguments: { query: "read_file" } }));
+      expect(discovered.tools.map((tool: any) => tool.name)).toContain("read_file");
+      const described = toolData(await rpc("tools/call", { name: "describe_tool", arguments: { name: "read_file" } }));
+      expect(described.inputSchema.properties.path).toBeDefined();
+
+      const invalid = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: {} } }));
+      expect(invalid.error).toBe("INVALID_ARGS");
+      const read = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: "src/index.ts" } } }));
+      expect(read.version).toMatch(/^[a-f0-9]{64}$/);
+      const denied = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: ".env" } } }));
+      expect(denied.error).toBe("DENIED_PATH");
+      const policyDenied = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "delete_path", arguments: { path: "src/index.ts" } } }));
+      expect(policyDenied.error).toBe("APPROVAL_DENIED");
+
+      const chained = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "search_and_read", arguments: { query: "greet", max_total_chars: 1000 } } }));
+      expect(chained.returnedSnippets).toBeGreaterThan(0);
+      expect(chained.returnedChars).toBeLessThanOrEqual(1000);
+      const ast = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "get_code_context", arguments: { path: "src/index.ts" } } }));
+      expect(ast.language).toBe("typescript");
+      expect(ast.declarations.length).toBeGreaterThan(0);
+      const partialAst = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "get_code_context", arguments: { path: "src/long.ts", symbol: "lateSymbol", max_input_chars: 1000 } } }));
+      expect(partialAst.inputTruncated).toBe(true);
+      expect(partialAst.symbolFound).toBeNull();
+
+      const metrics = toolData(await rpc("tools/call", { name: "get_optimization_metrics", arguments: {} }));
+      expect(metrics.mode).toBe("compact");
+      expect(metrics.schema.deferredToolCount).toBeGreaterThan(40);
+      expect(metrics.schema.exposedToolCount).toBe(4);
+      expect(metrics.usage.calls).toBeGreaterThan(0);
+      expect(metrics.caveats.join(" ")).toContain("bukan token usage");
+    } finally {
+      base = previousBase;
+      token = previousToken;
+      await compact.close();
+    }
+  });
+
   it("get_project_info + read_file + traversal ditolak", async () => {
     const info = toolData(await rpc("tools/call", { name: "get_project_info", arguments: {} }));
     expect(info.name).toBe("ts-sample");
@@ -191,6 +245,13 @@ describe("MCP e2e", () => {
     const ran = toolData(await rpc("tools/call", { name: "run_task", arguments: { task: "halo2", wait_seconds: 10 } }));
     expect(ran.status).toBe("done");
     expect(ran.output).toMatch(/v\d+\.\d+\.\d+/);
+    const evidence = toolData(await rpc("tools/call", { name: "get_activity_log", arguments: { limit: 100 } }));
+    const runEvidence = evidence.entries.find((entry: any) => entry.tool === "run_task" && entry.argsSummary.includes("halo2"));
+    expect(runEvidence).toMatchObject({ ok: true, executionStatus: "done", exitCode: 0 });
+    expect(runEvidence.command).toContain("task:halo2");
+    expect(runEvidence.command).toContain(process.execPath);
+    expect(runEvidence.evidenceSummary).toContain("exitCode=0");
+    expect(runEvidence.evidenceSummary).toContain(process.version);
 
     // Tertulis nyata di devbridge.config.json root project.
     const cfgPath = path.join(workRoot, "devbridge.config.json");

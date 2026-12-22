@@ -65,6 +65,7 @@ export const ProjectConfigSchema = z.object({
   autoCheckpoint: z.boolean().optional(),
   // true (default): server otomatis menjalankan verify quick (ter-debounce) setelah batch edit agent.
   autoVerify: z.boolean().optional(),
+  mcpToolMode: z.enum(["full", "compact"]).optional(),
   // Pengaturan workplan & handoff per-project (<root>/.devbridge/workplan/).
   workplan: WorkplanConfigSchema.optional(),
   // Profil keamanan perintah bebas: safe (ketat) / dev (default, risky=ask) / full (percaya penuh).

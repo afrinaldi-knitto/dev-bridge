@@ -12,6 +12,7 @@ import { FileService } from "../src/server/core/fileService.js";
 import { DEFAULT_LIMITS } from "../src/server/config/defaults.js";
 import { hashIfSmall, isWatchIgnored } from "../src/server/core/watcher.js";
 import { TaskRunner } from "../src/server/core/taskRunner.js";
+import { executionSucceeded } from "../src/server/core/activityLog.js";
 import { RingBuffer } from "../src/server/util/ringBuffer.js";
 import { EventBus } from "../src/server/util/eventBus.js";
 import { isLocalHostHeader } from "../src/server/http/localOnly.js";
@@ -27,6 +28,17 @@ const fixtureSrc = path.join(here, "fixtures", "ts-sample");
 async function makeRoot(): Promise<string> {
   return mkdtemp(path.join(tmpdir(), "devbridge-audit-"));
 }
+
+describe("evidence ledger — hasil proses harus terminal dan exit code nol", () => {
+  it("tidak menyamakan tool call diterima, job berjalan, atau exit nonzero dengan sukses", () => {
+    expect(executionSucceeded("done", 0)).toBe(true);
+    expect(executionSucceeded("running", null)).toBe(false);
+    expect(executionSucceeded("failed", 7)).toBe(false);
+    expect(executionSucceeded("done", 7)).toBe(false);
+    expect(executionSucceeded("done", null)).toBe(false);
+    expect(executionSucceeded("unknown", 0)).toBe(false);
+  });
+});
 
 describe("commandRisk classifier", () => {
   it("pola read-only aman langsung allow", () => {
@@ -437,6 +449,8 @@ describe("e2e: lapis SOP 1-5", () => {
     expect(init.json.result.instructions).toContain("Ponytail adalah KEBIJAKAN DEFAULT untuk SEMUA tugas coding");
     expect(init.json.result.instructions).toContain("reuse ladder");
     expect(init.json.result.instructions).toContain("Hemat konteks");
+    expect(init.json.result.instructions).toContain("INTEGRITAS LAPORAN");
+    expect(init.json.result.instructions).toContain("no evidence, no claim");
     const names = (await rpc("tools/list", {})).json.result.tools.map((t: any) => t.name);
     for (const n of ["begin_task", "end_task", "verify_project", "get_skill", "review_changes", "audit_project"]) expect(names).toContain(n);
   });
