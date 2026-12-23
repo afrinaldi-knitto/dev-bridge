@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TaskRunner } from "../src/server/core/taskRunner.js";
+import { TaskRunner, cleanEnv } from "../src/server/core/taskRunner.js";
 import { EventBus } from "../src/server/util/eventBus.js";
 
 function runner() {
@@ -69,5 +69,45 @@ describe("TaskRunner", () => {
     await job!.promise;
     expect(["timeout", "failed", "done"]).toContain(job!.status);
     if (job!.status === "running") r.cancel(job!.id);
+  });
+
+  it("cleanEnv meneruskan direktori profil/konfigurasi (case-insensitive) tetapi tetap membuang secret", () => {
+    const out = cleanEnv({
+      PATH: "C:\\Windows\\System32",
+      AppData: "C:\\Users\\demo\\AppData\\Roaming",
+      LocalAppData: "C:\\Users\\demo\\AppData\\Local",
+      HOMEDRIVE: "C:",
+      HOMEPATH: "\\Users\\demo",
+      USERPROFILE: "C:\\Users\\demo",
+      ProgramData: "C:\\ProgramData",
+      ProgramFiles: "C:\\Program Files",
+      XDG_CONFIG_HOME: "/home/demo/.config",
+      GH_CONFIG_DIR: "/home/demo/.config/gh",
+      GH_HOST: "github.com",
+      GH_TOKEN: "should-strip",
+      GITHUB_TOKEN: "should-strip",
+      MY_API_KEY: "should-strip",
+      APP_SECRET: "should-strip",
+      AWS_ACCESS_KEY_ID: "should-strip",
+      CUSTOM_UNLISTED: "should-strip",
+    });
+
+    expect(out.AppData).toBe("C:\\Users\\demo\\AppData\\Roaming");
+    expect(out.LocalAppData).toBe("C:\\Users\\demo\\AppData\\Local");
+    expect(out.HOMEDRIVE).toBe("C:");
+    expect(out.HOMEPATH).toBe("\\Users\\demo");
+    expect(out.USERPROFILE).toBe("C:\\Users\\demo");
+    expect(out.ProgramData).toBe("C:\\ProgramData");
+    expect(out.ProgramFiles).toBe("C:\\Program Files");
+    expect(out.XDG_CONFIG_HOME).toBe("/home/demo/.config");
+    expect(out.GH_CONFIG_DIR).toBe("/home/demo/.config/gh");
+    expect(out.GH_HOST).toBe("github.com");
+
+    expect(out.GH_TOKEN).toBeUndefined();
+    expect(out.GITHUB_TOKEN).toBeUndefined();
+    expect(out.MY_API_KEY).toBeUndefined();
+    expect(out.APP_SECRET).toBeUndefined();
+    expect(out.AWS_ACCESS_KEY_ID).toBeUndefined();
+    expect(out.CUSTOM_UNLISTED).toBeUndefined();
   });
 });

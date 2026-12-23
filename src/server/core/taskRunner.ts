@@ -34,17 +34,42 @@ function safeEncodeURIComponent(s: string): string {
   }
 }
 
+const CLEAN_ENV_KEEP = new Set([
+  // Eksekusi & sistem
+  "path", "pathext", "systemroot", "windir", "temp", "tmp", "comspec", "os",
+  "number_of_processors", "processor_architecture", "processor_identifier",
+  "processor_level", "processor_revision", "psmodulepath",
+  // Profil & direktori konfigurasi/cache user (wajib agar keyring/config CLI seperti gh, git, npm, dll. cocok dengan terminal device)
+  "home", "userprofile", "homedrive", "homepath",
+  "appdata", "localappdata", "programdata", "allusersprofile", "public",
+  "programfiles", "programfiles(x86)", "programw6432",
+  "commonprogramfiles", "commonprogramfiles(x86)", "commonprogramw6432",
+  "username", "userdomain", "userdomain_roamingprofile", "computername",
+  "xdg_config_home", "xdg_cache_home", "xdg_data_home", "xdg_state_home",
+  "gh_config_dir", "gh_host",
+  // Git / SSH non-secret
+  "git_config_global", "git_config_system", "git_config_nosystem", "git_ssh", "git_ssl_cainfo", "ssh_auth_sock",
+  // Toolchain non-secret
+  "gopath", "goroot", "cargo_home", "rustup_home", "java_home", "dotnet_root",
+  "pnpm_home", "nvm_home", "nvm_symlink", "pyenv", "virtual_env", "conda_prefix",
+  "npm_config_cache", "pip_cache_dir",
+  // Locale & terminal
+  "lang", "lc_all", "lc_ctype", "tz", "term", "colorterm", "no_color", "force_color",
+]);
+
 export function cleanEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   // Di Windows pakai PATH registry terbaru, bukan PATH basi milik proses server
   // (tool yang baru di-install setelah server jalan harus langsung terlihat).
   const src = freshEnv(env);
-  const keep = ["PATH", "Path", "PATHEXT", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE", "LANG", "LC_ALL", "ComSpec", "NUMBER_OF_PROCESSORS"];
   const out: NodeJS.ProcessEnv = {};
-  for (const k of keep) if (src[k] !== undefined) out[k] = src[k];
+  for (const [k, v] of Object.entries(src)) {
+    if (v === undefined) continue;
+    if (!CLEAN_ENV_KEEP.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
   out.NODE_ENV = env.NODE_ENV ?? "development";
   out.CI = "1";
-  // Buang *_TOKEN/*_KEY/*SECRET*/AWS_* secara eksplisit (sudah tidak ikut karena allowlist di atas,
-  // tetap dijaga bila daftar keep berubah).
+  // Buang *_TOKEN/*_KEY/*SECRET*/AWS_* secara eksplisit (lapisan kedua bila allowlist berubah).
   for (const k of Object.keys(out)) {
     if (/TOKEN|SECRET|_KEY$|^AWS_/i.test(k)) delete out[k];
   }
@@ -83,11 +108,11 @@ export function portableSpawn(cmd: string, args: string[], opts: Parameters<type
 
 export class TaskRunner {
   private jobs = new Map<string, Job>();
+  private activeByTask = new Map<string, string>();
   private executionGuard: () => void = () => {};
 
   /** Recheck the kill switch at the last synchronous point before every child spawn. */
   setExecutionGuard(guard: () => void): void { this.executionGuard = guard; }
-  private activeByTask = new Map<string, string>();
   lastDiagnostics: Diagnostic[] = [];
   constructor(
     private root: string,
@@ -239,12 +264,12 @@ export class TaskRunner {
     const envExtra = this.resolveEnvExtra(spec.env);
     const job = this.startJob(label, def, [], {
       cmd: spec.cmd,
-      beforeSpawn,
       args: spec.args ?? [],
       shellCommand: spec.shellCommand,
       displayName: label,
       envExtra,
       secrets: Object.values(envExtra).filter((v) => v.length >= 4),
+      beforeSpawn,
     });
     const waitMs = Math.max(0, Math.min(waitSeconds, 60)) * 1000;
     if (waitMs > 0) {
@@ -283,6 +308,8 @@ export class TaskRunner {
       windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"],
     };
+    this.executionGuard();
+    override?.beforeSpawn?.();
     const child = override?.shellCommand
       ? portableSpawnShell(override.shellCommand, spawnOpts)
       : portableSpawn(override?.cmd ?? def.cmd, override?.args ?? [...def.args, ...extraArgs], spawnOpts);
@@ -303,8 +330,6 @@ export class TaskRunner {
       }
     }, timeoutMs);
     timer.unref?.(); // timer job tidak boleh menahan proses saat shutdown
-    this.executionGuard();
-    override?.beforeSpawn?.();
 
     // Nilai secret hasil resolve vault: diganti literalnya dari output (termasuk
     // varian URL-encoded/base64) — regex statis saja tidak menangkap secret bebas.

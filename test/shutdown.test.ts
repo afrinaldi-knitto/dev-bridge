@@ -63,6 +63,31 @@ describe("tombol Berhenti + shutdown anti-hang", () => {
     expect(ui).toContain('"Gagal"');
   });
 
+  it("dialog Hubungkan memisahkan tombol ganti project dan kontrol tunnel (tanpa hidden) serta memvalidasi mode tunnel", async () => {
+    const ui = await (await fetch(`${base}/`)).text();
+    expect(ui).toContain('<div class="tunnel-options">');
+    expect(ui).not.toContain('<div class="tunnel-options" hidden>');
+    expect(ui).toContain('id="connectApply"');
+    expect(ui).toContain('id="connectTunnelApply"');
+    expect(ui).toContain('"/api/project/switch"');
+    expect(ui).toContain('"/api/tunnel/start"');
+    expect(ui).toContain('"/api/tunnel/stop"');
+
+    const badMode = await fetch(`${base}/api/tunnel/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-devbridge-key": started.launchKey },
+      body: JSON.stringify({ mode: "invalid" }),
+    });
+    expect(badMode.status).toBe(422);
+
+    const missingName = await fetch(`${base}/api/tunnel/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-devbridge-key": started.launchKey },
+      body: JSON.stringify({ mode: "named", name: "   " }),
+    });
+    expect(missingName.status).toBe(422);
+  });
+
   it("endpoint shutdown: tanpa launch key 401; dengan key memanggil handler sekali", async () => {
     const noKey = await fetch(`${base}/api/system/shutdown`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(noKey.status).toBe(401);
