@@ -11,13 +11,13 @@ import { TunnelManager } from "./tunnel/tunnelManager.js";
 import type { FSWatcher } from "chokidar";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { ProjectConfigSchema, TaskDefSchema, type TaskDef } from "./config/schema.js";
-import { atomicWrite } from "./core/atomicWrite.js";
 import { ToolError } from "./core/pathGuard.js";
+import { atomicWrite } from "./core/atomicWrite.js";
 import path from "node:path";
 import { loadProjectConfig } from "./config/loadConfig.js";
-import { loadTrustedPolicy, persistTrustedPolicy } from "./auth/token.js";
 import { defaultTasks } from "./core/projectInfo.js";
 import { OAuthService, loadOrCreateOAuthSecretSync } from "./auth/oauth.js";
+import { loadTrustedPolicy, persistTrustedPolicy } from "./auth/token.js";
 import { AgentStatusService } from "./core/agentStatus.js";
 import { ChangeService } from "./core/changes.js";
 import { VaultStore } from "./core/vault.js";
@@ -300,13 +300,13 @@ export function createContext(opts: {
 }): Ctx {
   const projectId = projectIdOf(opts.root);
   const projectName = opts.projectName || path.basename(opts.root);
-  policy.setPrincipalProvider(() => agents.current().id);
   const bus = opts.shared?.bus ?? new EventBus();
   const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
   const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus, loadTrustedPolicy());
   const activity = new ActivityLog(opts.root, bus);
   const workplans = new WorkplanStore(opts.root, bus, { projectName, config: opts.config.workplan });
   const agents = new AgentRegistry(opts.root, bus);
+  policy.setPrincipalProvider(() => agents.current().id);
   const fileLocks = new FileLockStore(opts.root);
   const files = new FileService(opts.root, {
     limits: opts.config.limits,
@@ -321,9 +321,6 @@ export function createContext(opts: {
   const vault = opts.shared?.vault ?? new VaultStore(opts.vaultFile);
   const mcpRegistry = opts.shared?.mcpRegistry ?? new McpRegistryStore({ globalFile: opts.mcpGlobalFile, trustFile: opts.mcpTrustFile });
   const mcpBridge = new McpBridgeManager({
-  tasks.setExecutionGuard(() => {
-    if (policy.killSwitch) throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: proses baru tidak boleh di-spawn.");
-  });
     root: opts.root,
     vault,
     bus,
@@ -331,6 +328,9 @@ export function createContext(opts: {
     initialServers: mcpRegistry.mergeServers(projectId, opts.config.mcpServers ?? {}),
   });
   const tasks = new TaskRunner(opts.root, opts.config.tasks, bus, opts.config.limits.maxOutputBytes, (spec) => vault.resolveEnv(spec));
+  tasks.setExecutionGuard(() => {
+    if (policy.killSwitch) throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: proses baru tidak boleh di-spawn.");
+  });
   const tunnel = opts.shared?.tunnel ?? new TunnelManager(bus);
   const oauth = opts.shared?.oauth ?? new OAuthService({
     enabled: (opts.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1",
@@ -416,9 +416,36 @@ export function createContext(opts: {
     },
   };
 
-  // Lacak file yang tersentuh agent/UI untuk workplan aktif + jadwalkan auto-verify.
+  // Hubungkan perubahan eksternal ke lease: file yang sedang dikunci menjadi conflicted,
+  // sehingga owner pun harus meninjau perubahan sebelum menulis ulang.
   const unsubscribeContext = bus.subscribe((e) => {
-    if (e.type !== "file.changed" || (e.source !== "agent" && e.source !== "ui")) return;
+    if (e.type !== "file.changed") return;
+    if (e.source === "external" || e.source === "ui") {
+      void fileLocks.markExternalChange(e.path, e.version).then((lock) => {
+        if (!lock) return;
+        activity.record({
+          source: "system",
+          tool: "file_lock_conflict",
+          argsSummary: JSON.stringify({ path: e.path, owner: lock.agentId, source: e.source }),
+          ok: false,
+          durationMs: 0,
+          error: "FILE_LOCK_CONFLICT",
+          executionStatus: "conflict",
+          evidenceSummary: `${e.source} change detected while lock held; eventCount=${lock.externalConflict?.eventCount ?? 1}`,
+        });
+      }).catch(() => {
+        activity.record({
+          source: "system",
+          tool: "file_lock_conflict_persist_failed",
+          argsSummary: JSON.stringify({ path: e.path }),
+          ok: false,
+          durationMs: 0,
+          error: "LOCK_PERSIST_FAILED",
+          executionStatus: "failed",
+        });
+      });
+    }
+    if (e.source !== "agent" && e.source !== "ui") return;
     workplans.recordFileChanged(e.path, agents.current().id);
     scheduleAutoVerify();
   });

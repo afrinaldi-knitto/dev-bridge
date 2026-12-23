@@ -51,6 +51,7 @@ function toolData(r: { json: any }): any {
   const text = result?.content?.[0]?.text;
   return text ? JSON.parse(text) : result;
 }
+
 async function rpcWithApproval(method: string, params: unknown, id = 1) {
   const pendingCall = rpc(method, params, id);
   let approvals = 0;
@@ -68,7 +69,6 @@ async function rpcWithApproval(method: string, params: unknown, id = 1) {
   return result;
 }
 
-
 beforeAll(async () => {
   // Token disimpan di HOME pengguna; arahkan ke temp agar test tidak menyentuh konfigurasi asli.
   const fakeHome = path.join(tmpdir(), `devbridge-home-${Date.now()}`);
@@ -84,7 +84,7 @@ beforeAll(async () => {
     tasks: {
       typecheck: { cmd: process.execPath, args: [tscBin, "--noEmit", "--pretty", "false", "-p", path.join(workRoot, "tsconfig.json")], timeoutMs: 120_000, parser: "tsc" },
     },
-    policy: { run_task: "allow", run_command: "allow", run_shell: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny", register_task: "allow", unregister_task: "allow", acquire_file_lock: "allow", release_file_lock: "allow", handoff_workplan: "allow" },
+    policy: { run_task: "allow", run_command: "allow", run_shell: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny", register_task: "allow", unregister_task: "allow", acquire_file_lock: "allow", release_file_lock: "allow", resolve_file_lock_conflict: "allow", handoff_workplan: "allow" },
   }), "utf8");
 
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
@@ -106,7 +106,7 @@ describe("MCP e2e", () => {
   it("tools/list memuat tool inti", async () => {
     const r = await rpc("tools/list", {});
     const names = (r.json.result.tools as any[]).map((t) => t.name);
-    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path", "list_agents", "list_file_locks", "acquire_file_lock", "release_file_lock", "handoff_workplan"]) {
+    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path", "list_agents", "list_file_locks", "acquire_file_lock", "release_file_lock", "resolve_file_lock_conflict", "handoff_workplan"]) {
       expect(names).toContain(n);
     }
   });
@@ -163,6 +163,22 @@ describe("MCP e2e", () => {
 
     const locks = toolData(await rpcWithToken(access, "tools/call", { name: "list_file_locks", arguments: {} }));
     expect(locks[0].agentId).toBe(targetId);
+
+    // External watcher event must mark the lease conflicted and block its owner.
+    const fileInfo = await started.ctx.files.getFileInfo("src/index.ts");
+    started.ctx.bus.emitEvent({ type: "file.changed", path: "src/index.ts", version: fileInfo.sha256, source: "external" });
+    // Guard must see the conflict synchronously, before the persistence promise settles.
+    expect(() => started.ctx.fileLocks.assertWritable("src/index.ts", targetId)).toThrow(/berubah dari luar/);
+    for (let i = 0; i < 20 && !started.ctx.fileLocks.list()[0]?.externalConflict; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(started.ctx.fileLocks.list()[0]?.externalConflict?.version).toBe(fileInfo.sha256);
+    const resolved = toolData(await rpcWithToken(access, "tools/call", {
+      name: "resolve_file_lock_conflict",
+      arguments: { path: "src/index.ts", expected_version: fileInfo.sha256 },
+    }));
+    expect(resolved.resolved).toBe(true);
+
     const released = toolData(await rpcWithToken(access, "tools/call", {
       name: "release_file_lock", arguments: { path: "src/index.ts" },
     }));

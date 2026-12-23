@@ -1,5 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 import os from "node:os";
+import path from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
+import { atomicWrite } from "./atomicWrite.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -44,7 +48,7 @@ export interface ExternalToolEntry {
   annotations: Record<string, unknown>;
 }
 
-export type McpServerStatus = "idle" | "connecting" | "connected" | "error" | "untrusted" | "disabled";
+export type McpServerStatus = "idle" | "connecting" | "connected" | "disconnected" | "error" | "untrusted" | "disabled";
 
 export interface McpServerSnapshot {
   name: string;
@@ -75,6 +79,7 @@ interface ServerRuntime {
   stderr: RingBuffer;
   lastConnectedAt: string | null;
   inFlightConnect: Promise<void> | null;
+  manualDisconnected: boolean;
 }
 
 /**
@@ -245,6 +250,8 @@ export class McpBridgeManager {
   private readonly vault: VaultStore;
   private readonly bus: EventBus;
   private readonly maxOutputBytes: () => number;
+  private readonly runtimeStateFile: string;
+  private readonly manualDisconnected = new Set<string>();
 
   constructor(opts: {
     root: string;
@@ -257,7 +264,33 @@ export class McpBridgeManager {
     this.vault = opts.vault;
     this.bus = opts.bus;
     this.maxOutputBytes = opts.maxOutputBytes ?? (() => 1_048_576);
+    this.runtimeStateFile = path.join(this.root, ".devbridge", "mcp-runtime.json");
+    if (existsSync(this.runtimeStateFile)) {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(readFileSync(this.runtimeStateFile, "utf8"));
+      } catch (error) {
+        throw new Error(`State manual disconnect MCP rusak di ${this.runtimeStateFile}; periksa atau hapus file tersebut secara manual sebelum startup.`, { cause: error });
+      }
+      if (!raw || typeof raw !== "object" || (raw as any).version !== 1 || !Array.isArray((raw as any).manualDisconnected)) {
+        throw new Error(`Format state manual disconnect MCP tidak valid di ${this.runtimeStateFile}; startup dihentikan agar server yang diputus tidak tersambung ulang tanpa izin.`);
+      }
+      for (const name of (raw as any).manualDisconnected) {
+        if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(name)) {
+          throw new Error(`Nama server tidak valid pada state manual disconnect MCP: ${this.runtimeStateFile}`);
+        }
+        this.manualDisconnected.add(name);
+      }
+    }
     if (opts.initialServers) this.applyResolvedSync(opts.initialServers);
+  }
+
+  private async persistRuntimeState(): Promise<void> {
+    await mkdir(path.dirname(this.runtimeStateFile), { recursive: true });
+    await atomicWrite(this.runtimeStateFile, JSON.stringify({
+      version: 1,
+      manualDisconnected: [...this.manualDisconnected].sort(),
+    }, null, 2));
   }
 
   private applyResolvedSync(list: ResolvedMcpServer[]): void {
@@ -271,19 +304,21 @@ export class McpBridgeManager {
     for (const spec of list) {
       const existing = this.runtimes.get(spec.name);
       if (!existing) {
+        const manualDisconnected = this.manualDisconnected.has(spec.name);
         this.runtimes.set(spec.name, {
           spec,
           client: null,
           transport: null,
           childPid: null,
           effectiveTransport: null,
-          status: initialStatus(spec),
+          status: manualDisconnected ? "disconnected" : initialStatus(spec),
           tools: [],
           toolsStale: true,
           lastError: null,
           stderr: new RingBuffer(16_384),
           lastConnectedAt: null,
           inFlightConnect: null,
+          manualDisconnected,
         });
         continue;
       }
@@ -298,7 +333,8 @@ export class McpBridgeManager {
         existing.tools = [];
         existing.toolsStale = true;
         existing.lastError = null;
-        existing.status = initialStatus(spec);
+        existing.manualDisconnected = this.manualDisconnected.has(spec.name);
+        existing.status = existing.manualDisconnected ? "disconnected" : initialStatus(spec);
       }
     }
   }
@@ -315,19 +351,21 @@ export class McpBridgeManager {
     for (const spec of list) {
       const existing = this.runtimes.get(spec.name);
       if (!existing) {
+        const manualDisconnected = this.manualDisconnected.has(spec.name);
         this.runtimes.set(spec.name, {
           spec,
           client: null,
           transport: null,
           childPid: null,
           effectiveTransport: null,
-          status: initialStatus(spec),
+          status: manualDisconnected ? "disconnected" : initialStatus(spec),
           tools: [],
           toolsStale: true,
           lastError: null,
           stderr: new RingBuffer(16_384),
           lastConnectedAt: null,
           inFlightConnect: null,
+          manualDisconnected,
         });
         continue;
       }
@@ -342,7 +380,8 @@ export class McpBridgeManager {
         existing.tools = [];
         existing.toolsStale = true;
         existing.lastError = null;
-        existing.status = initialStatus(spec);
+        existing.manualDisconnected = this.manualDisconnected.has(spec.name);
+        existing.status = existing.manualDisconnected ? "disconnected" : initialStatus(spec);
       }
     }
     await Promise.allSettled(prevToClose);
@@ -387,6 +426,11 @@ export class McpBridgeManager {
     if (!rt.spec.trusted) {
       throw new ToolError("APPROVAL_DENIED", `Server MCP project '${rt.spec.name}' belum disetujui pemilik.`, {
         hint: "Buka UI lokal DevBridge (kartu MCP Eksternal) lalu klik 'Izinkan' untuk menyetujui server ini.",
+      });
+    }
+    if (rt.manualDisconnected) {
+      throw new ToolError("APPROVAL_DENIED", `Server MCP '${rt.spec.name}' sedang diputus oleh pemilik.`, {
+        hint: "Buka UI lokal DevBridge (kartu MCP Eksternal) lalu klik 'Connect' untuk menyambungkan kembali.",
       });
     }
   }
@@ -525,7 +569,9 @@ export class McpBridgeManager {
             rt.transport = null;
             rt.childPid = null;
             rt.effectiveTransport = null;
-            if (rt.status === "connected") rt.status = initialStatus(rt.spec);
+            if (rt.status === "connected") {
+              rt.status = rt.manualDisconnected ? "disconnected" : initialStatus(rt.spec);
+            }
             this.bus.emitEvent({ type: "mcp.updated", server: name });
           }
         };
@@ -534,6 +580,12 @@ export class McpBridgeManager {
             rt.lastError = redactSecrets(String(err?.message ?? err)).slice(0, 500);
           }
         };
+
+        if (rt.manualDisconnected) {
+          try { await withTimeout(client.close(), 800, "cancel connect"); } catch { /* abaikan */ }
+          if (pid) await killPidTree(pid, 1_000);
+          throw new ToolError("APPROVAL_DENIED", `Server MCP '${name}' sedang diputus oleh pemilik.`);
+        }
 
         rt.client = client;
         rt.transport = transport;
@@ -549,6 +601,7 @@ export class McpBridgeManager {
           try {
             await attempt("http");
           } catch (err) {
+            if (rt.manualDisconnected) throw err;
             const shouldFallback =
               rt.spec.def.fallbackSse === true &&
               (err instanceof StreamableHTTPError || /\b(400|404|405|501)\b|EventSource|SSE/i.test(String((err as Error)?.message ?? err)));
@@ -558,8 +611,22 @@ export class McpBridgeManager {
         } else {
           await attempt(rt.spec.def.transport);
         }
+        if (rt.manualDisconnected) {
+          await this.disconnectRuntime(rt);
+          rt.tools = [];
+          rt.toolsStale = true;
+          rt.status = !rt.spec.enabled ? "disabled" : !rt.spec.trusted ? "untrusted" : "disconnected";
+          return;
+        }
         await this.refreshToolsInternal(rt);
       } catch (err) {
+        if (rt.manualDisconnected) {
+          await this.disconnectRuntime(rt);
+          rt.tools = [];
+          rt.toolsStale = true;
+          rt.status = !rt.spec.enabled ? "disabled" : !rt.spec.trusted ? "untrusted" : "disconnected";
+          throw err instanceof ToolError ? err : new ToolError("APPROVAL_DENIED", `Server MCP '${name}' sedang diputus oleh pemilik.`);
+        }
         rt.status = "error";
         rt.lastError = redactSecrets(String((err as Error)?.message ?? err)).slice(0, 600);
         throw new ToolError("INTERNAL", `Gagal menghubungkan ke MCP '${name}': ${rt.lastError}`, {
@@ -615,7 +682,7 @@ export class McpBridgeManager {
     const targets = opts.server
       ? [opts.server]
       : [...this.runtimes.values()]
-          .filter((rt) => rt.spec.enabled && rt.spec.trusted)
+          .filter((rt) => rt.spec.enabled && rt.spec.trusted && !rt.manualDisconnected)
           .map((rt) => rt.spec.name);
 
     const all: ExternalToolEntry[] = [];
@@ -683,8 +750,54 @@ export class McpBridgeManager {
     return { ok: !isError, isError, content: safePayload };
   }
 
+  async connect(name: string): Promise<McpServerSnapshot> {
+    const rt = this.runtimes.get(name);
+    if (!rt) throw new ToolError("NOT_FOUND", `Server MCP tidak ditemukan: ${name}`);
+    const wasManuallyDisconnected = this.manualDisconnected.delete(name);
+    try {
+      await this.persistRuntimeState();
+    } catch (error) {
+      if (wasManuallyDisconnected) this.manualDisconnected.add(name);
+      throw error;
+    }
+    rt.manualDisconnected = false;
+    await this.ensureConnected(name);
+    return this.listSnapshots().find((s) => s.name === rt.spec.name)!;
+  }
+
+  async disconnect(name: string): Promise<McpServerSnapshot> {
+    const rt = this.runtimes.get(name);
+    if (!rt) throw new ToolError("NOT_FOUND", `Server MCP tidak ditemukan: ${name}`);
+    const wasManuallyDisconnected = this.manualDisconnected.has(name);
+    this.manualDisconnected.add(name);
+    try {
+      await this.persistRuntimeState();
+    } catch (error) {
+      if (!wasManuallyDisconnected) this.manualDisconnected.delete(name);
+      throw error;
+    }
+    rt.manualDisconnected = true;
+    rt.tools = [];
+    rt.toolsStale = true;
+    rt.lastError = null;
+    await this.disconnectRuntime(rt);
+    rt.status = !rt.spec.enabled ? "disabled" : !rt.spec.trusted ? "untrusted" : "disconnected";
+    this.bus.emitEvent({ type: "mcp.updated", server: name });
+    return this.listSnapshots().find((s) => s.name === rt.spec.name)!;
+  }
+
   async reconnect(name: string): Promise<McpServerSnapshot> {
-    const rt = await this.ensureConnected(name, { forceReconnect: true });
+    const rt = this.runtimes.get(name);
+    if (!rt) throw new ToolError("NOT_FOUND", `Server MCP tidak ditemukan: ${name}`);
+    const wasManuallyDisconnected = this.manualDisconnected.delete(name);
+    try {
+      await this.persistRuntimeState();
+    } catch (error) {
+      if (wasManuallyDisconnected) this.manualDisconnected.add(name);
+      throw error;
+    }
+    rt.manualDisconnected = false;
+    await this.ensureConnected(name, { forceReconnect: true });
     return this.listSnapshots().find((s) => s.name === rt.spec.name)!;
   }
 

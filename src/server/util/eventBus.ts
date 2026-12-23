@@ -11,7 +11,7 @@ export type BusEvent =
   | { type: "agent.status"; status: AgentStatusSnapshot }
   | { type: "file.changed"; path: string; version?: string; source: "agent" | "ui" | "external" }
   | { type: "task.started" | "task.output" | "task.done"; jobId: string; task?: string; chunk?: string; exitCode?: number | null }
-  | { type: "approval.requested"; id: string; tool: string; detail: string }
+  | { type: "approval.requested"; id: string; tool: string; detail: string; requesterPrincipal?: string; fingerprint?: string; epoch?: number; expiresAt?: string }
   | { type: "approval.resolved"; id: string; decision: string }
   | { type: "activity"; entry: unknown }
   | { type: "tunnel.status"; status: string; url?: string }

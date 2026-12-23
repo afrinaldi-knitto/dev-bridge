@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { z } from "zod";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { HostMcpSourceDef } from "../src/server/core/mcpDiscovery.js";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
 
 function parseToolPayload(rpcJson: any): any {
@@ -179,5 +180,117 @@ describe("MCP Hub E2E (isolasi project, trust gate, full & compact, REST API)", 
     const html = await readFile(path.resolve("public/index.html"), "utf8");
     expect(html).toContain('id="mcpCard"');
     expect(html).toContain('id="mcpDlg"');
+  });
+
+  it("smart discovery -> import 1-klik (vault) -> connect -> invoke -> disconnect -> blokir agent", async () => {
+    const hostClaude = path.join(tmp, "claude-host.json");
+    const hostDesktop = path.join(tmp, "desktop-host.json");
+    await writeFile(hostClaude, JSON.stringify({
+      mcpServers: {
+        extgw: {
+          type: "http",
+          url: remoteUrl,
+          headers: { Authorization: "Bearer secret-e2e-token-987" },
+        },
+      },
+    }), "utf8");
+    await writeFile(hostDesktop, JSON.stringify({
+      mcpServers: {
+        extgw: { command: "node", args: ["fallback-stdio.js"] },
+      },
+    }), "utf8");
+    const mcpHostSources: HostMcpSourceDef[] = [
+      { id: "claude-code", label: "Claude Code", format: "json", resolvePath: () => hostClaude },
+      { id: "claude-desktop", label: "Claude Desktop", format: "json", resolvePath: () => hostDesktop },
+    ];
+
+    appA = await startDevBridge({
+      root: projA, port: 0, tunnel: "off", withWatcher: false,
+      mcpGlobalFile: globalFile, mcpTrustFile: trustFile, vaultFile,
+      mcpHostSources,
+    });
+
+    // Tanpa launch key ditolak (localOnly)
+    const unauth = await fetch(`http://127.0.0.1:${appA.port}/api/mcp/discover`);
+    expect(unauth.status).toBe(401);
+
+    // Discover menampilkan 1 grup dedup (http default), tanpa membocorkan secret
+    const discRes = await uiFetch(appA, "/api/mcp/discover");
+    expect(discRes.status).toBe(200);
+    const discJson = await discRes.json();
+    expect(JSON.stringify(discJson)).not.toContain("secret-e2e-token-987");
+    const cand = discJson.candidates.find((c: any) => c.name === "extgw");
+    expect(cand).toMatchObject({ status: "new", defaultScope: "global", defaultVariantIndex: 0 });
+    expect(cand.variants[0]).toMatchObject({ sourceId: "claude-code", transport: "http", secretFieldCount: 1 });
+    expect(cand.variants[1]).toMatchObject({ sourceId: "claude-desktop", transport: "stdio" });
+
+    // Tolak sourceId di luar allowlist
+    const badSrc = await uiFetch(appA, "/api/mcp/import/host", {
+      method: "POST",
+      body: JSON.stringify({ sourceId: "../../etc/passwd", name: "extgw" }),
+    });
+    expect(badSrc.status).toBe(422);
+    const badScope = await uiFetch(appA, "/api/mcp/import/host", {
+      method: "POST",
+      body: JSON.stringify({ sourceId: "claude-code", name: "extgw", scope: "invalid" }),
+    });
+    expect(badScope.status).toBe(422);
+
+    // Import 1-klik -> enabled: false, secret pindah ke vault & tidak bocor di global mcp.json
+    const impRes = await uiFetch(appA, "/api/mcp/import/host", {
+      method: "POST",
+      body: JSON.stringify({ sourceId: "claude-code", name: "extgw" }),
+    });
+    expect(impRes.status).toBe(200);
+    const impJson = await impRes.json();
+    expect(impJson.migratedKeys).toEqual(["MCP_EXTGW_AUTHORIZATION"]);
+    expect(JSON.stringify(impJson)).not.toContain("secret-e2e-token-987");
+    expect(impJson.servers.find((s: any) => s.name === "extgw")).toMatchObject({
+      enabled: false,
+      status: "disabled",
+    });
+    const savedGlobal = await readFile(globalFile, "utf8");
+    expect(savedGlobal).not.toContain("secret-e2e-token-987");
+    expect(savedGlobal).toContain("vault:MCP_EXTGW_AUTHORIZATION");
+
+    // Re-scan sekarang mendeteksi sebagai "installed" (bukan false-positive "changed")
+    const discAfter = await (await uiFetch(appA, "/api/mcp/discover")).json();
+    expect(discAfter.candidates.find((c: any) => c.name === "extgw")?.status).toBe("installed");
+
+    // Connect -> otomatis enable & load tool
+    const connRes = await uiFetch(appA, "/api/mcp/servers/extgw/connect", { method: "POST" });
+    expect(connRes.status).toBe(200);
+    const connJson = await connRes.json();
+    expect(connJson.server).toMatchObject({ status: "connected", enabled: true, toolCount: 1 });
+
+    // Agent bisa memanggil tool
+    const invoked = parseToolPayload(await mcpRpc(appA, "tools/call", {
+      name: "invoke_tool",
+      arguments: { name: "ext__extgw__hello_remote", arguments: { name: "Hub" } },
+    }));
+    expect(invoked.ok).toBe(true);
+    expect(invoked.result.content[0].text).toBe("hi Hub");
+
+    // Disconnect -> status disconnected, panggilan agent ditolak sampai Connect lagi
+    const disRes = await uiFetch(appA, "/api/mcp/servers/extgw/disconnect", { method: "POST" });
+    expect(disRes.status).toBe(200);
+    const disJson = await disRes.json();
+    expect(disJson.server).toMatchObject({ status: "disconnected", toolCount: 0 });
+
+    const blocked = await mcpRpc(appA, "tools/call", {
+      name: "invoke_tool",
+      arguments: { name: "ext__extgw__hello_remote", arguments: { name: "Hub" } },
+    });
+    expect(blocked?.result?.isError).toBe(true);
+    expect(JSON.stringify(blocked)).toMatch(/diputus/);
+
+    // Sanity UI: elemen discovery & tombol Connect/Disconnect ada
+    const html = await readFile(path.resolve("public/index.html"), "utf8");
+    expect(html).toContain('id="mcpScanBtn"');
+    expect(html).toContain('id="mcpDiscoverList"');
+    expect(html).toContain("/api/mcp/discover");
+    expect(html).toContain("/api/mcp/import/host");
+    expect(html).toContain("Disconnect");
+    expect(html).toContain("Connect");
   });
 });

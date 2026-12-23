@@ -9,6 +9,13 @@ import express, { type Express, type Request, type Response } from "express";
 import { persistPolicy, persistProjectMcpServer, refreshMcpBridge, refreshProjectTasks, removeProjectMcpServer, switchProjectRoot, type Ctx } from "../context.js";
 import { McpServerDefSchema, McpServerNameSchema } from "../config/schema.js";
 import { scanProjectMcpJson } from "../core/mcpRegistry.js";
+import {
+  discoverHostMcpServers,
+  isHostSourceId,
+  migrateSecretsToVault,
+  readHostMcpEntryBySource,
+  type HostMcpSourceDef,
+} from "../core/mcpDiscovery.js";
 import { freshEnv, refreshFreshPath, resolveCommand } from "../core/commandEnv.js";
 import { GuardError, ToolError } from "../core/pathGuard.js";
 import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
@@ -37,7 +44,7 @@ function sendError(res: Response, e: unknown) {
 
 const ah = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) => fn(req, res).catch((e) => sendError(res, e));
 
-export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express {
+export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?: HostMcpSourceDef[] } = {}): Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", "loopback"); // hanya proxy lokal (cloudflared) yang dipercaya meneruskan X-Forwarded-*
@@ -271,6 +278,91 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
     ctx.activity.record({ source: "ui", tool: "mcp.toggle", argsSummary: `${name}=${enabled}`, ok: true, durationMs: 0 });
     res.json({ ok: true, enabled, servers: ctx.mcpBridge.listSnapshots() });
   }));
+  const selfMcpUrls = () => {
+    const urls = [`http://127.0.0.1:${ctx.port}/mcp`, `http://localhost:${ctx.port}/mcp`];
+    if (ctx.tunnel.publicUrl) urls.push(`${ctx.tunnel.publicUrl}/mcp`);
+    return urls;
+  };
+  app.get("/api/mcp/discover", ah(async (_req, res) => {
+    const result = await discoverHostMcpServers({
+      root: ctx.root,
+      existingGlobal: ctx.mcpRegistry.getGlobalServers(),
+      existingProject: ctx.config.mcpServers ?? {},
+      vault: ctx.vault,
+      selfUrls: selfMcpUrls(),
+      sources: opts.mcpHostSources,
+    });
+    res.json(result);
+  }));
+  app.post("/api/mcp/import/host", ah(async (req, res) => {
+    const sourceId = String(req.body?.sourceId ?? "").trim();
+    if (!isHostSourceId(sourceId)) {
+      throw new ToolError("INVALID_ARGS", `sourceId tidak valid: ${JSON.stringify(sourceId)}`);
+    }
+    const nameParsed = McpServerNameSchema.safeParse(String(req.body?.name ?? "").trim());
+    if (!nameParsed.success) {
+      throw new ToolError("INVALID_ARGS", nameParsed.error.issues[0]?.message ?? "nama server MCP tidak valid");
+    }
+    const name = nameParsed.data;
+    const rawScope = req.body?.scope;
+    if (rawScope !== undefined && rawScope !== "project" && rawScope !== "global") {
+      throw new ToolError("INVALID_ARGS", "scope harus 'global' atau 'project'.");
+    }
+    const scope: "global" | "project" = rawScope === "project" || rawScope === "global"
+      ? rawScope
+      : sourceId === "project"
+        ? "project"
+        : "global";
+    const entryDef = await readHostMcpEntryBySource({
+      root: ctx.root,
+      sourceId,
+      name,
+      selfUrls: selfMcpUrls(),
+      sources: opts.mcpHostSources,
+    });
+    const { def: migratedDef, migratedKeys } = migrateSecretsToVault(name, entryDef, ctx.vault);
+    // Default selalu nonaktif agar tidak ada auto-spawn / request keluar sebelum pemilik klik Connect.
+    const nextDef = { ...migratedDef, enabled: false };
+    if (scope === "project") {
+      await persistProjectMcpServer(ctx, name, nextDef);
+    } else {
+      await ctx.mcpRegistry.setGlobalServer(name, nextDef);
+    }
+    await refreshMcpBridge(ctx);
+    ctx.activity.record({
+      source: "ui",
+      tool: "mcp.import_host",
+      argsSummary: `${scope}:${sourceId}:${name} (vault:${migratedKeys.length})`,
+      ok: true,
+      durationMs: 0,
+    });
+    res.json({ ok: true, name, scope, sourceId, migratedKeys, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/servers/:name/connect", ah(async (req, res) => {
+    const name = String(req.params.name ?? "");
+    const spec = ctx.mcpBridge.getServer(name);
+    if (!spec) throw new ToolError("NOT_FOUND", `server MCP tidak ditemukan: ${name}`);
+    if (spec.scope === "project" && !spec.trusted) {
+      throw new ToolError("APPROVAL_DENIED", `Server MCP project '${name}' belum disetujui pemilik.`, {
+        hint: "Klik 'Izinkan' terlebih dahulu sebelum menghubungkan server project.",
+      });
+    }
+    if (!spec.enabled) {
+      const nextDef = { ...spec.def, enabled: true };
+      if (spec.scope === "project") await persistProjectMcpServer(ctx, name, nextDef);
+      else await ctx.mcpRegistry.setGlobalServer(name, nextDef);
+      await refreshMcpBridge(ctx);
+    }
+    const snap = await ctx.mcpBridge.connect(name);
+    ctx.activity.record({ source: "ui", tool: "mcp.connect", argsSummary: `${name} (${snap.toolCount} tools)`, ok: true, durationMs: 0 });
+    res.json({ ok: true, server: snap, servers: ctx.mcpBridge.listSnapshots() });
+  }));
+  app.post("/api/mcp/servers/:name/disconnect", ah(async (req, res) => {
+    const name = String(req.params.name ?? "");
+    const snap = await ctx.mcpBridge.disconnect(name);
+    ctx.activity.record({ source: "ui", tool: "mcp.disconnect", argsSummary: name, ok: true, durationMs: 0 });
+    res.json({ ok: true, server: snap, servers: ctx.mcpBridge.listSnapshots() });
+  }));
   app.post("/api/mcp/servers/:name/reconnect", ah(async (req, res) => {
     const name = String(req.params.name ?? "");
     const snap = await ctx.mcpBridge.reconnect(name);
@@ -303,8 +395,17 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
   // ---- Tunnel ----
   app.get("/api/tunnel", ah(async (_req, res) => res.json({ ...ctx.tunnel.info(), cloudflared: await cloudflaredVersion(), tokenMaskedHint: "Lihat token di log CLI / panel Connection (hanya pemilik mesin ini yang bisa membukanya)." })));
   app.post("/api/tunnel/start", ah(async (req, res) => {
-    const mode = (req.body?.mode ?? ctx.config.tunnel?.mode ?? "quick") as "quick" | "named" | "off";
-    ctx.tunnel.start({ mode, port: ctx.port, name: req.body?.name ?? ctx.config.tunnel?.name, hostname: req.body?.hostname ?? ctx.config.tunnel?.hostname });
+    const rawMode = String(req.body?.mode ?? ctx.config.tunnel?.mode ?? "quick");
+    if (!["quick", "named", "off"].includes(rawMode)) {
+      throw new ToolError("INVALID_ARGS", `mode tunnel tidak valid: ${rawMode} (pilih quick, named, atau off)`);
+    }
+    const mode = rawMode as "quick" | "named" | "off";
+    const name = String(req.body?.name ?? ctx.config.tunnel?.name ?? "").trim();
+    const hostname = String(req.body?.hostname ?? ctx.config.tunnel?.hostname ?? "").trim();
+    if (mode === "named" && !name) {
+      throw new ToolError("INVALID_ARGS", "nama tunnel wajib diisi untuk mode Named Tunnel");
+    }
+    ctx.tunnel.start({ mode, port: ctx.port, name: name || undefined, hostname: hostname || undefined });
     res.json(ctx.tunnel.info());
   }));
   app.post("/api/tunnel/stop", (_req, res) => { ctx.tunnel.stop(); res.json(ctx.tunnel.info()); });

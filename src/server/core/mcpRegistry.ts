@@ -152,10 +152,18 @@ export function parseMcpServerMap(raw: unknown): {
   return { servers, skipped };
 }
 
-/** Normalisasi format umum `.mcp.json` (command tanpa field `transport`, atau type:"http"/"sse"). */
-function normalizeExternalMcpEntry(entry: unknown): unknown {
+/** Normalisasi format umum config MCP eksternal (command tanpa field `transport`, type:"http"/"sse", `serverUrl`, `http_headers`). */
+export function normalizeExternalMcpEntry(entry: unknown): unknown {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
-  const obj = entry as Record<string, unknown>;
+  const obj = { ...(entry as Record<string, unknown>) };
+  if (typeof obj.url !== "string" && typeof obj.serverUrl === "string") {
+    obj.url = obj.serverUrl;
+    delete obj.serverUrl;
+  }
+  if (!obj.headers && obj.http_headers && typeof obj.http_headers === "object" && !Array.isArray(obj.http_headers)) {
+    obj.headers = obj.http_headers;
+    delete obj.http_headers;
+  }
   if (typeof obj.transport === "string") return obj;
   if (obj.type === "http" || obj.type === "streamable-http" || obj.type === "streamableHttp") {
     const { type: _t, ...rest } = obj;
@@ -173,6 +181,21 @@ function normalizeExternalMcpEntry(entry: unknown): unknown {
     return { transport: "http", ...obj };
   }
   return obj;
+}
+
+/**
+ * Resolve referensi `vault:NAMA` pada definisi server khusus untuk perbandingan
+ * hash (`installed` vs `changed`). Mengembalikan `null` bila ada kunci vault hilang.
+ */
+export function resolveDefForCompare(def: McpServerDef, vault: VaultStore): McpServerDef | null {
+  try {
+    if (def.transport === "stdio") {
+      return { ...def, env: resolveVaultRecord(def.env, vault, "env") };
+    }
+    return { ...def, headers: resolveVaultRecord(def.headers, vault, "header") };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -227,10 +250,51 @@ export function sanitizeMcpDefForView(def: McpServerDef): McpServerDef {
     }
     return out;
   };
+  const sanitizeArgs = (args: string[] | undefined) => {
+    if (!args) return undefined;
+    const out = [...args];
+    for (let i = 0; i < out.length; i++) {
+      const arg = out[i]!;
+      const inline = arg.match(/^(--?[^=]*(?:token|secret|api[_-]?key|auth|pass)[^=]*)=(.*)$/i);
+      if (inline) {
+        out[i] = inline[1] + "=••••••••";
+        continue;
+      }
+      // Header auth sering diteruskan lewat argumen -H/--header, bukan flag --token.
+      const embedded = arg.match(/(\b(?:authorization|proxy-authorization|x-api-key|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)\b\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?)([^\s,;]+)/i);
+      if (embedded) {
+        out[i] = arg.slice(0, embedded.index) + embedded[1] + "••••••••" + arg.slice(embedded.index! + embedded[0].length);
+        continue;
+      }
+      if (/^--?[^=]*(?:token|secret|api[_-]?key|auth|pass)[^=]*$/i.test(arg) && out[i + 1] !== undefined) {
+        out[i + 1] = "••••••••";
+      }
+    }
+    return out;
+  };
+  const sanitizeUrl = (value: string) => {
+    try {
+      const url = new URL(value);
+      if (url.username) url.username = "••••••••";
+      if (url.password) url.password = "••••••••";
+      for (const key of [...url.searchParams.keys()]) {
+        if (/token|secret|api[_-]?key|auth|pass/i.test(key)) url.searchParams.set(key, "••••••••");
+      }
+      if (url.hash) url.hash = "••••••••";
+      url.pathname = url.pathname.split("/").map((segment) => {
+        let decoded = segment;
+        try { decoded = decodeURIComponent(segment); } catch { /* pertahankan segmen mentah */ }
+        return /token|secret|api[_-]?key|auth|pass/i.test(decoded) ? "••••••••" : segment;
+      }).join("/");
+      return url.toString();
+    } catch {
+      return "[URL disembunyikan]";
+    }
+  };
   if (def.transport === "stdio") {
-    return { ...def, env: maskRecord(def.env) };
+    return { ...def, args: sanitizeArgs(def.args), env: maskRecord(def.env) };
   }
-  return { ...def, headers: maskRecord(def.headers) };
+  return { ...def, url: sanitizeUrl(def.url), headers: maskRecord(def.headers) };
 }
 
 export class McpRegistryStore {

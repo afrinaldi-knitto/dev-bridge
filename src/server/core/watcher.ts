@@ -60,15 +60,25 @@ export async function hashIfSmall(absPath: string, maxBytes = MAX_WATCH_HASH_BYT
   }
 }
 
-export function startWatcher(root: string, bus: EventBus): FSWatcher {
+export function startWatcher(root: string, bus: EventBus, opts: { usePolling?: boolean } = {}): FSWatcher {
   const ig = loadGitignore(root);
   const w = chokidar.watch(root, {
     ignored: (p: string) => isWatchIgnored(root, ig, p),
     ignoreInitial: true,
     persistent: true,
+    usePolling: opts.usePolling ?? false,
     awaitWriteFinish: { stabilityThreshold: 500, pollInterval: 100 },
   });
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const recentInternal = new Map<string, { version?: string; expiresAt: number }>();
+  const unsubscribe = bus.subscribe((event) => {
+    if (event.type !== "file.changed" || event.source === "external") return;
+    const now = Date.now();
+    for (const [filePath, entry] of recentInternal) {
+      if (entry.expiresAt < now) recentInternal.delete(filePath);
+    }
+    recentInternal.set(event.path, { version: event.version, expiresAt: now + 30_000 });
+  });
   const emit = (abs: string) => {
     const rel = path.relative(root, abs).split(path.sep).join("/");
     if (!rel || rel.startsWith(".")) return;
@@ -76,13 +86,27 @@ export function startWatcher(root: string, bus: EventBus): FSWatcher {
     if (prev) clearTimeout(prev);
     timers.set(rel, setTimeout(async () => {
       timers.delete(rel);
-      const version = await hashIfSmall(abs);
+      const internal = recentInternal.get(rel);
+      // FileService dapat menulis binary lebih besar dari batas hash watcher. Bila ada
+      // internal event dengan SHA-256, hash file ini secara streaming untuk membedakan
+      // write internal dari perubahan eksternal yang terjadi segera sesudahnya.
+      const version = await hashIfSmall(abs, internal?.version ? Number.MAX_SAFE_INTEGER : undefined);
+      if (internal && internal.expiresAt >= Date.now() && internal.version === version) return;
+      if (internal) recentInternal.delete(rel);
       bus.emitEvent({ type: "file.changed", path: rel, version, source: "external" });
     }, 150));
   };
   w.on("change", emit);
   w.on("add", emit);
   w.on("unlink", emit);
+  const closeWatcher = w.close.bind(w);
+  w.close = async () => {
+    unsubscribe();
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    recentInternal.clear();
+    return closeWatcher();
+  };
   w.on("error", () => { /* watcher tidak boleh menjatuhkan server */ });
   return w;
 }

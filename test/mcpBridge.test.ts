@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -244,5 +244,93 @@ await server.connect(new StdioServerTransport());
     await expect(
       policy.checkExternalMcp({ server: "s", tool: "write_x", readOnlyHint: false, detail: "write" }),
     ).rejects.toThrow(/Kill switch/);
+  });
+
+  it("disconnect menutup transport, menahan auto-reconnect dari agent, dan connect menyambungkan ulang", async () => {
+    const mockScript = path.join(tmp, "mock-disc.mjs");
+    await writeFile(
+      mockScript,
+      `
+import { McpServer } from ${JSON.stringify(sdkUrl("server/mcp.js"))};
+import { StdioServerTransport } from ${JSON.stringify(sdkUrl("server/stdio.js"))};
+const server = new McpServer({ name: "mock-disc", version: "1.0.0" });
+server.registerTool("ping", {
+  description: "Ping sederhana",
+  inputSchema: {},
+  annotations: { readOnlyHint: true },
+}, async () => ({ content: [{ type: "text", text: "pong" }] }));
+await server.connect(new StdioServerTransport());
+      `.trim(),
+      "utf8",
+    );
+    const def = McpServerDefSchema.parse({
+      transport: "stdio",
+      command: process.execPath,
+      args: [mockScript],
+    });
+    await bridge.updateServers([{
+      name: "manualsrv",
+      scope: "global",
+      override: false,
+      trusted: true,
+      enabled: true,
+      trustHash: computeTrustHash(def),
+      def,
+    }]);
+
+    const connected = await bridge.connect("manualsrv");
+    expect(connected.status).toBe("connected");
+    expect(connected.toolCount).toBe(1);
+
+    const disconnected = await bridge.disconnect("manualsrv");
+    expect(disconnected.status).toBe("disconnected");
+    expect(disconnected.toolCount).toBe(0);
+
+    // discoverTools() tanpa server harus melewati server yang sedang disconnected
+    const allDisc = await bridge.discoverTools({});
+    expect(allDisc.tools).toEqual([]);
+    expect(allDisc.errors).toEqual([]);
+
+    // Panggilan langsung ke server disconnected harus ditolak (tidak diam-diam reconnect)
+    await expect(bridge.callTool("manualsrv", "ping", {})).rejects.toThrow(/diputus/);
+
+    // Connect eksplisit menyambungkan ulang dan tool bisa dipanggil lagi
+    const reconnected = await bridge.connect("manualsrv");
+    expect(reconnected.status).toBe("connected");
+    const res = await bridge.callTool("manualsrv", "ping", {});
+    expect(res.ok).toBe(true);
+    expect((res.content as any).content[0].text).toBe("pong");
+  });
+
+  it("mempertahankan manual disconnect setelah manager dibuat ulang", async () => {
+    const def = McpServerDefSchema.parse({
+      transport: "http",
+      url: "http://127.0.0.1:9/mcp",
+    });
+    const spec: ResolvedMcpServer = {
+      name: "persisted-disconnect",
+      scope: "project",
+      override: false,
+      trusted: true,
+      enabled: true,
+      trustHash: computeTrustHash(def),
+      def,
+    };
+    await bridge.updateServers([spec]);
+    const disconnected = await bridge.disconnect(spec.name);
+    expect(disconnected.status).toBe("disconnected");
+
+    await bridge.closeAll(100);
+    const restarted = new McpBridgeManager({ root: tmp, vault, bus });
+    await restarted.updateServers([spec]);
+    expect(restarted.listSnapshots().find((s) => s.name === spec.name)?.status).toBe("disconnected");
+    await expect(restarted.discoverTools({})).resolves.toMatchObject({ tools: [], errors: [] });
+    bridge = restarted;
+  });
+
+  it("fail-closed jika state manual disconnect rusak", async () => {
+    await mkdir(path.join(tmp, ".devbridge"), { recursive: true });
+    await writeFile(path.join(tmp, ".devbridge", "mcp-runtime.json"), "{broken", "utf8");
+    expect(() => new McpBridgeManager({ root: tmp, vault, bus })).toThrow(/State manual disconnect MCP rusak/);
   });
 });

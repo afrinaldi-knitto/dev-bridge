@@ -5,6 +5,7 @@ import { loadProjectConfig } from "./config/loadConfig.js";
 import { defaultTasks } from "./core/projectInfo.js";
 import { startWatcher } from "./core/watcher.js";
 import { createContext, type Ctx } from "./context.js";
+import type { HostMcpSourceDef } from "./core/mcpDiscovery.js";
 import { createApp } from "./http/app.js";
 import { loadOrCreateToken } from "./auth/token.js";
 import { logger } from "./util/logger.js";
@@ -29,6 +30,7 @@ export async function startDevBridge(opts: {
   mcpGlobalFile?: string;
   mcpTrustFile?: string;
   vaultFile?: string;
+  mcpHostSources?: HostMcpSourceDef[];
 }): Promise<StartedDevBridge> {
   const port = opts.port ?? 7777;
   // Kanonikalisasi root (realpath) sejak awal: path pendek Windows 8.3 vs path
@@ -57,7 +59,7 @@ export async function startDevBridge(opts: {
     vaultFile: opts.vaultFile,
   });
   await ctx.workplans.load().catch(() => {});
-  const app = createApp(ctx, { launchKey });
+  const app = createApp(ctx, { launchKey, mcpHostSources: opts.mcpHostSources });
   let server: Server = createServer(app);
   // Retry singkat bila port masih dipegang proses lama (restart dari UI):
   // proses baru diluncurkan sebelum proses lama benar-benar keluar.
