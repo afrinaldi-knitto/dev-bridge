@@ -277,8 +277,6 @@ export class TaskRunner {
     const timeoutMs = def.timeoutMs ?? 300_000;
     const spawnOpts: Parameters<typeof spawn>[2] = {
       cwd: this.root,
-    this.executionGuard();
-    override?.beforeSpawn?.();
       shell: false,
       detached: process.platform !== "win32",
       env: { ...cleanEnv(process.env), ...(override?.envExtra ?? {}) },
@@ -305,6 +303,8 @@ export class TaskRunner {
       }
     }, timeoutMs);
     timer.unref?.(); // timer job tidak boleh menahan proses saat shutdown
+    this.executionGuard();
+    override?.beforeSpawn?.();
 
     // Nilai secret hasil resolve vault: diganti literalnya dari output (termasuk
     // varian URL-encoded/base64) — regex statis saja tidak menangkap secret bebas.
