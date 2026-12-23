@@ -41,9 +41,9 @@ perubahan tidak merusak project. UI lokal di `public/`, server di `src/server/`.
 ## Koordinasi multi-agent & handoff
 - Identitas otoritatif berasal dari OAuth principal (`oauth:<client_id>`). Static bearer bersama adalah `static:shared`; jangan mengandalkan header/argumen agent yang dapat dipalsukan.
 - `list_agents` untuk status/riwayat per principal. Workplan adalah aset bersama dengan pembuat dan assignee terpisah; satu workplan aktif per project. Gunakan `handoff_workplan` sebelum agent lain melanjutkan, lalu penerima memanggil `resume_task`.
-- Gunakan `acquire_file_lock` sebelum mengedit file yang berpotensi disentuh agent lain, `list_file_locks` untuk melihat owner, dan `release_file_lock` setelah selesai. Lease default 300 detik; handoff memindahkan lock yang terikat task_id.
+- Gunakan `acquire_file_lock` sebelum mengedit file yang berpotensi disentuh agent lain, `list_file_locks` untuk melihat owner/conflict, dan `release_file_lock` setelah selesai. Lease default 300 detik; handoff memindahkan lock yang terikat task_id. Jika `externalConflict` muncul, hentikan penulisan, tinjau perubahan file, ambil SHA-256 terbaru via `get_file_info`, lalu panggil `resolve_file_lock_conflict` sebagai owner.
 - Sertakan `expected_version` pada overwrite. Jika konflik versi, baca ulang dan rekonsiliasi.
-- Lock FileService tidak melindungi mutasi arbitrary dari shell/task atau server MCP eksternal; koordinasikan scope dan jangan menganggap file lock berlaku pada proses tersebut.
+- Watcher menandai perubahan eksternal/UI pada file terkunci sebagai konflik dan memblokir penulisan agent sampai direkonsiliasi. Ini deteksi setelah kejadian, bukan pencegahan: `run_command`/`run_shell`/`run_task` dan server MCP eksternal tetap dapat menulis sebelum watcher memberi sinyal. Koordinasikan scope dan jangan menganggap file lock mencegah proses tersebut.
 
 ## Integritas laporan (WAJIB untuk semua agent)
 - Dilarang membuat self-claim tanpa bukti konkret: jangan mengaku sudah test, build, review, menjalankan, memperbaiki, atau memverifikasi jika tindakan itu tidak dilakukan.

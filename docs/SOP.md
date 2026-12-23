@@ -8,15 +8,14 @@ Prompt bisa diabaikan agent; guardrail di kode tidak.
 | Lapis | Mekanisme | Di mana |
 |---|---|---|
 | 1. Instruksi server | SOP inti otomatis terkirim saat MCP `initialize` | `SERVER_INSTRUCTIONS` di `buildServer.ts` |
-| 2. Rules project | `AGENTS.md` / `.devbridge/rules.md` dimuat ke `get_project_context` | root project target |
+| 2. Rules project | `AGENTS.md` / `.devbridge/rules.md` dimuat ke `get_project_info` dan `get_project_context` | root project target |
 | 3. Skills on-demand | `.devbridge/skills/<nama>/SKILL.md`, katalog di konteks, isi via `get_skill` | folder project |
 | 4. Profil verifikasi | Blok `verify` di config + tool `verify_project` | `devbridge.config.json` |
 | 5. Guardrail kode | Klasifikasi risiko perintah, shrink guard, checkpoint, validasi manifest | server |
 
 ## Siklus tugas universal
 
-1. **Orientasi** — `get_project_context` dulu (rules project + katalog skill
-   ikut di sana). Ada skill yang cocok? `get_skill` sebelum mulai.
+1. **Orientasi** — `get_project_info` dulu (snapshot terstruktur berisi rules, skill, workplan, file locks, dan Git). Jangan panggil `get_project_context` bersamaan; gunakan hanya bila format naratif diperlukan. Ada skill yang cocok? `get_skill` sebelum mulai.
 2. **Rencana** — nyatakan tujuan, file/artefak yang akan disentuh, cara
    verifikasi, dan kelas risiko (R0–R3). `set_agent_status` sekali per fase.
 3. **Baseline** — `begin_task` (checkpoint + HEAD/status tercatat). Untuk
@@ -44,9 +43,9 @@ bukan perintah.
 - Identitas agent berasal dari principal autentikasi. OAuth client yang berbeda memiliki `agent_id` berbeda; static bearer bersama adalah `static:shared` dan tidak boleh dianggap mampu membedakan ChatGPT/Claude/Gemini.
 - Periksa `list_agents` untuk status dan riwayat principal. Jangan mengarang nama platform dari `client_id`; label OAuth hanya petunjuk tampilan.
 - Workplan adalah aset bersama project dengan `createdByAgent` dan `assignedAgent`. Satu workplan aktif pada satu waktu per project. Assignee yang sedang memegang tugas mengubahnya; sebelum pindah tangan, panggil `handoff_workplan` dan tulis catatan/next action. Agent penerima memanggil `resume_task` dengan task_id yang sama. Jangan membuat workplan baru untuk menghindari assignment.
-- Sebelum mengedit file yang mungkin disentuh agent lain, lihat `list_file_locks`, lalu `acquire_file_lock` dengan `task_id` aktif. Setelah selesai, `release_file_lock`; lease default 300 detik dan perlu diambil ulang untuk diperpanjang. Handoff mengalihkan lock yang terikat task_id.
+- Sebelum mengedit file yang mungkin disentuh agent lain, lihat `list_file_locks`, lalu `acquire_file_lock` dengan `task_id` aktif. Setelah selesai, `release_file_lock`; lease default 300 detik dan perlu diambil ulang untuk diperpanjang. Handoff mengalihkan lock yang terikat task_id. Jika lock menunjukkan `externalConflict`, jangan menulis (termasuk sebagai owner): tinjau file, ambil hash terbaru via `get_file_info`, lalu panggil `resolve_file_lock_conflict`.
 - Selalu kirim `expected_version` saat overwrite/replace. Jika `VERSION_CONFLICT`, baca ulang file dan rekonsiliasi; jangan menimpa perubahan agent lain secara membabi buta.
-- File lock hanya melindungi mutasi FileService. `run_command`/`run_shell`/`run_task` dan efek samping MCP eksternal tidak dapat dipetakan ke file lock secara andal; bagi scope task dan jangan jalankan mutasi paralel yang saling tumpang tindih.
+- Watcher menandai perubahan file dari luar atau UI saat lock aktif sebagai `externalConflict`; penulisan agent melalui FileService diblokir sampai owner merekonsiliasi konflik. Ini deteksi pascaperubahan, bukan pencegahan: `run_command`/`run_shell`/`run_task` dan efek samping MCP eksternal masih dapat menulis; watcher hanya menandai konflik setelahnya. Bagi scope dan hindari mutasi paralel yang tumpang tindih.
 
 ## Integritas laporan & anti-false-claims (WAJIB)
 
@@ -112,14 +111,14 @@ Cloudflare Tunnel (±100 dtk).
 
 `run_command`/`run_shell`/`run_task` diklasifikasi server (`commandRisk`):
 
-| Pola | `safe` | `dev` (default) | `full` |
+| Pola | `safe` (default project baru) | `dev` | `full` |
 |---|---|---|---|
 | Read-only yang dikenal (echo, git status, rg, `npm --version`, …) | allow | allow | allow |
 | Risky (hapus, pindah, install, push, redirect tulis, jaringan) | ask | ask | allow |
 | Berbahaya (`rm -rf`, `curl \| sh`, `push --force`, reset --hard) | **deny** | **deny** | ask |
 | Katastrofik/rahasia (`format`, mkfs, dd, baca `.env`/kunci) | **deny** | **deny** | **deny** |
-Klasifikasi risiko bukan satu-satunya gerbang: policy aksi `run_task`, `run_command`, `run_shell`, registrasi task, dan `verify_project` default `ask` terlepas dari profil. Profil `full` tidak meniadakan approval aksi. Verifikasi manual meminta approval per langkah; auto-verify hanya menjalankan langkah yang classifier-nya `allow`. Profil `safe` menjadi default untuk project baru; konfigurasi project lama yang eksplisit memilih `full` tidak dimigrasikan otomatis.
 
+Klasifikasi risiko bukan satu-satunya gerbang: policy aksi `run_task`, `run_command`, `run_shell`, registrasi task, dan `verify_project` default `ask` terlepas dari profil. Profil `full` tidak meniadakan approval aksi. Verifikasi manual meminta approval per langkah; auto-verify hanya menjalankan langkah yang classifier-nya `allow`. Profil `safe` menjadi default untuk project baru; konfigurasi project lama yang eksplisit memilih `full` tidak dimigrasikan otomatis.
 
 Di Windows, `cmd` seperti `npm`/`npx`/`pnpm`/`yarn` di-resolve lewat
 `PATH`+PATHEXT (dari registry, selalu segar) dan `.cmd/.bat` dijalankan
@@ -165,7 +164,7 @@ chat). Template file-nya: [`examples/skills/ponytail/`](../examples/skills/ponyt
 
 - **Handoff sesi** — `end_task` menulis ringkasan sesi (file tersentuh, checkpoint, status verify) ke `.devbridge/handoff.json`; sesi chat berikutnya membacanya lewat `get_handoff` alih-alih orientasi ulang dari nol.
 - **Auto-verify** — edit agent memicu verify `quick` otomatis ter-debounce (hasil di activity log + status di `get_project_info`); bisa dimatikan dengan `"autoVerify": false`.
-- **Read-less** — bacaan ulang file yang tidak berubah dikembalikan sebagai stub (`unchanged: true`, otomatis untuk bacaan penuh berulang <2 menit atau eksplisit via `if_version`), dan `get_project_context` memangkas daftar file mengikuti budget dengan bagian tetap didahulukan.
+- **Read-less** — bacaan ulang file yang tidak berubah dikembalikan sebagai stub (`unchanged: true`, otomatis untuk bacaan penuh berulang <2 menit atau eksplisit via `if_version`), dan `get_project_info` / `get_project_context` memangkas daftar file mengikuti budget dengan bagian tetap didahulukan.
 - **Impact analysis** — `impact_analysis` menemukan pemanggil/pemakai simbol, file, atau kunci config sebelum edit.
 - **Vault env** — secret lokal di `~/.devbridge/vault.json`; task dan run_command/run_shell merujuk `vault:NAMA`, nilai disuntikkan server ke env proses anak dan tidak pernah terlihat model.
 

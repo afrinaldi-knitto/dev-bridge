@@ -26,7 +26,7 @@ Sesuai syarat Google: akun personal 18+, History aktif, hanya dari web (setelah 
 2. Di Gemini: **Settings → Connected Apps → Add a custom app**.
 3. Isi **URL Server MCP**: `https://mcp.domainmu.com/mcp`. **Kosongkan** Client ID OAuth dan Rahasia klien OAuth. Klik **Berikutnya/Next** → setujui peringatan aplikasi kustom.
 4. Gemini akan discovery → mendaftar (DCR) → membuka halaman persetujuan DevBridge di browser. Halaman itu **menunggu**: buka UI DevBridge lokal (`http://127.0.0.1:7777`), panel **OAuth (Gemini)**, lalu klik **Setujui** untuk permintaan yang baru kamu mulai. Halaman akan otomatis lanjut dan tools DevBridge muncul sebagai “Available actions”.
-5. Di chat, ketik `@` dan pilih aplikasinya, lalu minta misalnya: *“Panggil get_project_context lalu jalankan typecheck.”*
+5. Di chat, ketik `@` dan pilih aplikasinya, lalu minta misalnya: *“Panggil get_project_info lalu jalankan typecheck.”*
 
 Alur persetujuan ini adalah gerbang keamanan: client apa pun dari internet (termasuk yang mendaftar via DCR) tidak mendapatkan token sebelum pemilik mesin menyetujuinya di UI lokal. Permintaan kedaluwarsa dalam 10 menit.
 

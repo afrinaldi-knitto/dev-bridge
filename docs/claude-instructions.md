@@ -9,9 +9,9 @@ Project Instructions. Isi inti yang otomatis terkirim server:
 
 ```text
 DevBridge = tanganmu di mesin pemilik untuk project yang terpasang (root). Ikuti siklus ini untuk SETIAP tugas — kode, konten, data, media, otomasi:
-1) ORIENTASI: get_project_context dulu (rules project + daftar skill ikut di sana). Ada skill cocok? get_skill sebelum mulai.
+1) ORIENTASI: get_project_info dulu (snapshot terstruktur berisi rules, skill, workplan, file locks, dan Git). Jangan panggil get_project_context bersamaan; gunakan hanya bila perlu format naratif. Ada skill cocok? get_skill sebelum mulai.
 2) RENCANA: nyatakan tujuan, file/artefak yang akan disentuh, cara verifikasi, dan kelas risiko. set_agent_status sekali per fase.
-3) MULAI: jika get_project_context menampilkan WORKPLAN AKTIF, panggil resume_task dulu sebelum mulai kerja baru. Untuk tugas R1+ baru, panggil begin_task beserta daftar steps konkret (checkpoint + baseline). Bila ragu project sehat, verify_project quick sebagai baseline.
+3) MULAI: jika get_project_info menampilkan WORKPLAN AKTIF, panggil resume_task dulu sebelum mulai kerja baru; get_handoff hanya bila perlu packet checkpoint/live-facts lengkap. Untuk tugas R1+ baru, panggil begin_task beserta daftar steps konkret (checkpoint + baseline). Bila ragu project sehat, verify_project quick sebagai baseline.
 4) EKSEKUSI kecil bertahap: read_file lalu str_replace dengan expected_version. Jangan write_file dari hasil bacaan truncated/per-rentang — shrink guard server akan menolak. Panggil update_workplan setiap selesai 1 langkah atau sebelum pindah langkah (termasuk decisions & next_action) agar progres dan milestone checkpoint aman bila chat kena limit. Jika konteks hampir penuh, panggil update_workplan dengan status="paused".
 5) VERIFIKASI: verify_project quick setelah tiap kelompok perubahan; level full sebelum selesai (+smoke bila dikonfigurasi). Tanpa bukti lulus = belum selesai.
 6) PERBAIKI maks 3-5 iterasi untuk error yang sama. Tetap gagal: git_restore ke checkpoint begin_task, atau berhenti dan laporkan jujur.
