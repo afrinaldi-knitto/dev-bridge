@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { redactSecrets } from "../util/redact.js";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { globalConfigDir } from "./token.js";
 
@@ -81,6 +81,27 @@ const CODE_TTL_MS = 120_000;
 const PENDING_TTL_MS = 600_000;
 const GOOGLE_REDIRECT_HOSTS = new Set(["oauth-redirect.googleusercontent.com"]);
 
+function atomicWriteJsonSync(file: string, data: unknown): void {
+  const dir = path.dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch { /* Windows ACL profil pengguna berlaku */ }
+  const tmp = path.join(dir, `.${path.basename(file)}.tmp-${randomUUID()}`);
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify(data, null, 2), "utf8");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, file);
+    try { chmodSync(file, 0o600); } catch { /* Windows ACL profil pengguna berlaku */ }
+  } catch (error) {
+    try { unlinkSync(tmp); } catch { /* abaikan cleanup */ }
+    throw error;
+  }
+}
+
 export class OAuthService {
   enabled: boolean;
   readonly staticClientId: string;
@@ -117,13 +138,8 @@ export class OAuthService {
     }
   }
   private writeJson(file: string, data: unknown) {
-    try {
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
-      try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
-    } catch {
-      /* best-effort (direktori home tidak dapat ditulis) */
-    }
+    // Token/client persistence must fail loudly; silent write failure can make revoked or unapproved state reappear after restart.
+    atomicWriteJsonSync(file, data);
   }
 
   /** Pangkas token kedaluwarsa, code, pending lama, dan client DCR berlebih (endpoint register terbuka ke internet). */
@@ -516,20 +532,19 @@ export function loadOrCreateOAuthSecretSync(): string {
   try {
     const cur = JSON.parse(readFileSync(file, "utf8"));
     if (typeof cur.oauthClientSecret === "string" && cur.oauthClientSecret.length >= 16) return cur.oauthClientSecret;
-  } catch {
-    /* buat baru di bawah */
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return rand(32);
   }
   const secret = rand(32);
   try {
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     let cur: Record<string, unknown> = {};
     try {
       cur = JSON.parse(readFileSync(file, "utf8"));
-    } catch {
-      /* abaikan */
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return secret;
     }
-    writeFileSync(file, JSON.stringify({ ...cur, oauthClientSecret: secret }, null, 2), { encoding: "utf8", mode: 0o600 });
-    try { chmodSync(file, 0o600); } catch { /* Windows: ACL profil pengguna yang berlaku */ }
+    atomicWriteJsonSync(file, { ...cur, oauthClientSecret: secret });
   } catch {
     /* fallback: secret ephemeral sesi ini */
   }

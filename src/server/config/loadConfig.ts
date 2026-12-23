@@ -39,7 +39,7 @@ export async function loadProjectConfig(root: string): Promise<ProjectConfig> {
     autoVerify: p.autoVerify ?? true,
     mcpToolMode: p.mcpToolMode ?? "full",
     workplan: p.workplan,
-    securityProfile: p.securityProfile ?? "dev",
+    securityProfile: p.securityProfile ?? "safe",
     verify: p.verify,
     oauthEnabled: p.oauthEnabled ?? true,
     allowSecretPath: p.allowSecretPath ?? true,

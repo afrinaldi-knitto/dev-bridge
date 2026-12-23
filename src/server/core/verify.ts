@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProjectConfig, VerifyStep } from "../config/schema.js";
 import type { TaskRunner } from "./taskRunner.js";
 import { classifyCommandRisk } from "./commandRisk.js";
@@ -19,8 +20,10 @@ export type VerifyLevel = "quick" | "full" | "smoke";
 export interface VerifyDeps {
   tasks: TaskRunner;
   config: ProjectConfig;
-  /** Approval manusia untuk langkah risky pada mode manual (dipanggil maks sekali per run). */
+  /** Approval manusia untuk setiap langkah verifikasi pada mode manual. */
   askApproval?: (detail: string) => Promise<void>;
+  securityEpoch?: () => number;
+  assertSecurityEpoch?: (epoch: number) => void;
 }
 
 export interface VerifyStepResult {
@@ -66,9 +69,9 @@ function fallbackSteps(deps: VerifyDeps, level: VerifyLevel): VerifyStep[] {
   return [];
 }
 
-async function runStep(deps: VerifyDeps, step: VerifyStep, waitSeconds: number): Promise<VerifyStepResult> {
+async function runStep(deps: VerifyDeps, step: VerifyStep, waitSeconds: number, beforeSpawn?: () => void): Promise<VerifyStepResult> {
   if (step.task) {
-    const r: any = await deps.tasks.run(step.task, {}, waitSeconds);
+    const r: any = await deps.tasks.run(step.task, {}, waitSeconds, beforeSpawn);
     return {
       kind: "task",
       label: step.task,
@@ -80,7 +83,7 @@ async function runStep(deps: VerifyDeps, step: VerifyStep, waitSeconds: number):
     };
   }
   const label = `${step.cmd} ${(step.args ?? []).join(" ")}`.trim();
-  const r: any = await deps.tasks.runAdHoc({ cmd: step.cmd, args: step.args ?? [], timeoutMs: step.timeoutMs }, waitSeconds);
+  const r: any = await deps.tasks.runAdHoc({ cmd: step.cmd, args: step.args ?? [], timeoutMs: step.timeoutMs }, waitSeconds, beforeSpawn);
   return {
     kind: "command",
     label,
@@ -106,17 +109,17 @@ export interface VerifyOptions {
 /**
  * Gerbang risiko satu langkah. Deny selalu diblokir. Risky: di mode auto selalu
  * diblokir; di mode manual diblokir kecuali approval manusia diberikan lewat
- * deps.askApproval (sekali per run — state.approved menandai persetujuan run ini).
+ * deps.askApproval (approval terpisah untuk setiap langkah manual).
  */
-async function riskBlock(deps: VerifyDeps, text: string, hint: string | undefined, mode: "manual" | "auto", state: { approved: boolean }): Promise<string[] | null> {
-  const a = classifyCommandRisk(text, deps.config.securityProfile ?? "dev", hint);
+async function riskBlock(deps: VerifyDeps, text: string, hint: string | undefined, mode: "manual" | "auto"): Promise<string[] | null> {
+  const a = classifyCommandRisk(text, deps.config.securityProfile ?? "safe", hint);
   if (a.decision === "deny") return a.reasons;
-  if (a.decision !== "ask") return null;
-  if (mode === "auto") return a.reasons;
-  if (state.approved) return null;
-  if (!deps.askApproval) return a.reasons;
-  await deps.askApproval(`langkah verifikasi berisiko: ${text} (${a.reasons.join("; ")})`);
-  state.approved = true;
+  if (mode === "auto") return a.decision === "allow" ? null : a.reasons;
+  // Manual verify approval is per exact step, even under profile "full".
+  // A prior step's approval can never authorize a later command.
+  if (!deps.askApproval) return a.decision === "ask" ? a.reasons : null;
+  const digest = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  await deps.askApproval(`langkah verifikasi [${digest}]: ${text}${a.reasons.length ? ` (${a.reasons.join("; ")})` : ""}`);
   return null;
 }
 
@@ -141,7 +144,8 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
         note: "Belum ada profil smoke. Tambahkan blok verify.smoke di devbridge.config.json: {cmd, args, readyPattern|url, timeoutMs}.",
       };
     }
-    const smokeBlocked = await riskBlock(deps, `${def.cmd} ${(def.args ?? []).join(" ")}`.trim(), def.cmd, mode, { approved: false });
+    const smokeEpoch = deps.securityEpoch?.();
+    const smokeBlocked = await riskBlock(deps, `${def.cmd} ${(def.args ?? []).join(" ")}`.trim(), def.cmd, mode);
     if (smokeBlocked) {
       return {
         level, ok: false, configured: true, steps: [],
@@ -162,7 +166,7 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
       }
     }
     const waitTotal = Math.min(def.timeoutMs ?? 60_000, Math.max(5_000, deadline - Date.now() - 2_000));
-    const started: any = await deps.tasks.runAdHoc({ cmd: def.cmd, args: def.args ?? [], timeoutMs: (def.timeoutMs ?? 60_000) + 10_000 }, 0);
+    const started: any = await deps.tasks.runAdHoc({ cmd: def.cmd, args: def.args ?? [], timeoutMs: (def.timeoutMs ?? 60_000) + 10_000 }, 0, smokeEpoch === undefined ? undefined : () => deps.assertSecurityEpoch?.(smokeEpoch));
     const jobId = String(started.job_id);
     const job = deps.tasks.getJob(jobId);
     const t0 = Date.now();
@@ -206,7 +210,6 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
   }
 
   const results: VerifyStepResult[] = [];
-  const approvalState = { approved: false };
   let ok = true;
   let incomplete = false;
   for (const step of steps) {
@@ -218,14 +221,16 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
       break;
     }
     const { text: stepText, hint } = stepCommandText(deps, step);
-    const blocked = await riskBlock(deps, stepText, hint, mode, approvalState);
+    const stepEpoch = deps.securityEpoch?.();
+    // Each step gets its own approval; approval of one command never covers the next.
+    const blocked = await riskBlock(deps, stepText, hint, mode);
     if (blocked) {
       results.push({ kind: step.task ? "task" : "command", label: step.task ?? stepText, status: "blocked-risk", exitCode: null, outputTail: blocked.join("; ") });
       ok = false;
       continue;
     }
     const waitSeconds = Math.max(0, Math.min(55, Math.floor(remaining / 1000) - 5));
-    const r = await runStep(deps, step, waitSeconds);
+    const r = await runStep(deps, step, waitSeconds, stepEpoch === undefined ? undefined : () => deps.assertSecurityEpoch?.(stepEpoch));
     results.push(r);
     if (r.status === "running") {
       ok = false;

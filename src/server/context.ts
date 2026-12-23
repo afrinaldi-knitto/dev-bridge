@@ -9,11 +9,13 @@ import { TaskRunner } from "./core/taskRunner.js";
 import { EventBus } from "./util/eventBus.js";
 import { TunnelManager } from "./tunnel/tunnelManager.js";
 import type { FSWatcher } from "chokidar";
-import { readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { ProjectConfigSchema, TaskDefSchema, type TaskDef } from "./config/schema.js";
+import { atomicWrite } from "./core/atomicWrite.js";
 import { ToolError } from "./core/pathGuard.js";
 import path from "node:path";
 import { loadProjectConfig } from "./config/loadConfig.js";
+import { loadTrustedPolicy, persistTrustedPolicy } from "./auth/token.js";
 import { defaultTasks } from "./core/projectInfo.js";
 import { OAuthService, loadOrCreateOAuthSecretSync } from "./auth/oauth.js";
 import { AgentStatusService } from "./core/agentStatus.js";
@@ -118,7 +120,7 @@ async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } =
   ctx.config.denylist = cfg.denylist;
   ctx.workplans.applyConfig(cfg.workplan);
   if (opts.reloadSecurity) {
-    ctx.config.securityProfile = cfg.securityProfile ?? "dev";
+    ctx.config.securityProfile = cfg.securityProfile ?? "safe";
     ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
     ctx.config.mcpServers = cfg.mcpServers ?? {};
     ctx.policy.replaceAll(cfg.policy ?? {});
@@ -206,7 +208,9 @@ async function readRawConfig(ctx: Ctx): Promise<Record<string, any>> {
 
 async function writeRawConfig(ctx: Ctx, obj: Record<string, any>, reloadSecurity = false) {
   const file = path.join(ctx.root, "devbridge.config.json");
-  await writeFile(file, JSON.stringify(obj, null, 2) + "\n", "utf8");
+  const checkpoint = await ctx.checkpoints.backupFileList(["devbridge.config.json"], { kind: "baseline", label: "Sebelum perubahan devbridge.config.json" });
+  if (checkpoint.files > 0) ctx.bus.emitEvent({ type: "checkpoint.created", id: checkpoint.id });
+  await atomicWrite(file, JSON.stringify(obj, null, 2) + "\n");
   ctx.configStamp = await configStampOf(ctx);
   await applyProjectConfig(ctx, { reloadSecurity });
 }
@@ -248,11 +252,12 @@ export async function unregisterTask(ctx: Ctx, name: string): Promise<{ name: st
   return { name, removed: had, tasks: Object.keys(ctx.config.tasks) };
 }
 
-/** Simpan perubahan policy dari UI ke devbridge.config.json agar tidak hilang saat restart. */
+/** Simpan policy pemilik di trusted global config agar tidak dapat dilonggarkan oleh project config. */
 export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "ask" | "deny"): Promise<Record<string, string>> {
-  const raw = await readRawConfig(ctx);
-  raw.policy = { ...(raw.policy ?? {}), [tool]: value };
-  await writeRawConfig(ctx, raw, true); // jalur UI pemilik: policy baru langsung berlaku + persisten
+  // Owner policy lives in ~/.devbridge/config.json, outside the project tree.
+  // Project config may add policy defaults but cannot override this trusted layer.
+  await persistTrustedPolicy(tool, value);
+  ctx.policy.setTrusted(tool, value);
   return ctx.policy.all();
 }
 
@@ -295,9 +300,10 @@ export function createContext(opts: {
 }): Ctx {
   const projectId = projectIdOf(opts.root);
   const projectName = opts.projectName || path.basename(opts.root);
+  policy.setPrincipalProvider(() => agents.current().id);
   const bus = opts.shared?.bus ?? new EventBus();
   const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
-  const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus);
+  const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus, loadTrustedPolicy());
   const activity = new ActivityLog(opts.root, bus);
   const workplans = new WorkplanStore(opts.root, bus, { projectName, config: opts.config.workplan });
   const agents = new AgentRegistry(opts.root, bus);
@@ -315,6 +321,9 @@ export function createContext(opts: {
   const vault = opts.shared?.vault ?? new VaultStore(opts.vaultFile);
   const mcpRegistry = opts.shared?.mcpRegistry ?? new McpRegistryStore({ globalFile: opts.mcpGlobalFile, trustFile: opts.mcpTrustFile });
   const mcpBridge = new McpBridgeManager({
+  tasks.setExecutionGuard(() => {
+    if (policy.killSwitch) throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: proses baru tidak boleh di-spawn.");
+  });
     root: opts.root,
     vault,
     bus,
@@ -372,7 +381,7 @@ export function createContext(opts: {
       autoVerify.status = "running";
       const t0 = Date.now();
       try {
-        const r = await runVerifyLevel({ tasks, config: opts.config }, "quick", 80_000, { mode: "auto" });
+        const r = await runVerifyLevel({ tasks, config: opts.config, securityEpoch: () => policy.epoch, assertSecurityEpoch: (epoch) => policy.assertEpoch(epoch) }, "quick", 80_000, { mode: "auto" });
         autoVerify.status = r.configured ? (r.ok ? "ok" : "failed") : "idle";
         autoVerify.ok = r.configured ? r.ok : null;
         autoVerify.configured = r.configured;

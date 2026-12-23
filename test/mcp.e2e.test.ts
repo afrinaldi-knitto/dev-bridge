@@ -51,6 +51,23 @@ function toolData(r: { json: any }): any {
   const text = result?.content?.[0]?.text;
   return text ? JSON.parse(text) : result;
 }
+async function rpcWithApproval(method: string, params: unknown, id = 1) {
+  const pendingCall = rpc(method, params, id);
+  let approvals = 0;
+  for (let i = 0; i < 200; i++) {
+    const pending = started.ctx.policy.listPending().find((item) => item.tool === "run_task");
+    if (pending) {
+      approvals++;
+      started.ctx.policy.decide(pending.id, true);
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const result = await pendingCall;
+  expect(approvals).toBeGreaterThan(0);
+  return result;
+}
+
 
 beforeAll(async () => {
   // Token disimpan di HOME pengguna; arahkan ke temp agar test tidak menyentuh konfigurasi asli.
@@ -67,7 +84,7 @@ beforeAll(async () => {
     tasks: {
       typecheck: { cmd: process.execPath, args: [tscBin, "--noEmit", "--pretty", "false", "-p", path.join(workRoot, "tsconfig.json")], timeoutMs: 120_000, parser: "tsc" },
     },
-    policy: { run_task: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny", register_task: "allow" },
+    policy: { run_task: "allow", run_command: "allow", run_shell: "allow", str_replace: "allow", read_file: "allow", delete_path: "deny", register_task: "allow", unregister_task: "allow", acquire_file_lock: "allow", release_file_lock: "allow", handoff_workplan: "allow" },
   }), "utf8");
 
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
@@ -240,7 +257,7 @@ describe("MCP e2e", () => {
   });
 
   it("alurnya 'perbaiki tsc sampai hijau' bekerja pada fixture", async () => {
-    const run1 = toolData(await rpc("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
+    const run1 = toolData(await rpcWithApproval("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
     expect(run1.exitCode).not.toBe(0);
     expect(run1.diagnostics.length).toBeGreaterThanOrEqual(2);
     expect(run1.diagnostics[0].code).toMatch(/^TS\d+$/);
@@ -267,7 +284,7 @@ describe("MCP e2e", () => {
     });
     expect(toolData(fixed2).error).toBeUndefined();
 
-    const run2 = toolData(await rpc("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
+    const run2 = toolData(await rpcWithApproval("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
     expect(run2.exitCode).toBe(0);
     expect(run2.diagnostics).toEqual([]);
   });

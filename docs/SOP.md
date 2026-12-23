@@ -118,6 +118,8 @@ Cloudflare Tunnel (±100 dtk).
 | Risky (hapus, pindah, install, push, redirect tulis, jaringan) | ask | ask | allow |
 | Berbahaya (`rm -rf`, `curl \| sh`, `push --force`, reset --hard) | **deny** | **deny** | ask |
 | Katastrofik/rahasia (`format`, mkfs, dd, baca `.env`/kunci) | **deny** | **deny** | **deny** |
+Klasifikasi risiko bukan satu-satunya gerbang: policy aksi `run_task`, `run_command`, `run_shell`, registrasi task, dan `verify_project` default `ask` terlepas dari profil. Profil `full` tidak meniadakan approval aksi. Verifikasi manual meminta approval per langkah; auto-verify hanya menjalankan langkah yang classifier-nya `allow`. Profil `safe` menjadi default untuk project baru; konfigurasi project lama yang eksplisit memilih `full` tidak dimigrasikan otomatis.
+
 
 Di Windows, `cmd` seperti `npm`/`npx`/`pnpm`/`yarn` di-resolve lewat
 `PATH`+PATHEXT (dari registry, selalu segar) dan `.cmd/.bat` dijalankan

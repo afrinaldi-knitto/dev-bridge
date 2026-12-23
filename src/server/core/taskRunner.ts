@@ -83,6 +83,10 @@ export function portableSpawn(cmd: string, args: string[], opts: Parameters<type
 
 export class TaskRunner {
   private jobs = new Map<string, Job>();
+  private executionGuard: () => void = () => {};
+
+  /** Recheck the kill switch at the last synchronous point before every child spawn. */
+  setExecutionGuard(guard: () => void): void { this.executionGuard = guard; }
   private activeByTask = new Map<string, string>();
   lastDiagnostics: Diagnostic[] = [];
   constructor(
@@ -184,7 +188,7 @@ export class TaskRunner {
   }
 
   /** Mulai job; bila <= waitSeconds selesai -> snapshot done, selain itu snapshot running + job_id. */
-  async run(task: string, args: Record<string, string> = {}, waitSeconds = 55): Promise<Record<string, unknown>> {
+  async run(task: string, args: Record<string, string> = {}, waitSeconds = 55, beforeSpawn?: () => void): Promise<Record<string, unknown>> {
     const def = this.tasks[task];
     if (!def) throw new ToolError("TASK_NOT_ALLOWED", `task '${task}' tidak ada di allowlist`, { hint: `Task tersedia: ${Object.keys(this.tasks).join(", ") || "(kosong — daftarkan dulu dengan register_task, atau tulis devbridge.config.json di root project)"}` });
     const extra = this.validateArgs(def, args);
@@ -200,7 +204,7 @@ export class TaskRunner {
       this.activeByTask.delete(dedupeKey);
     }
     const envExtra = this.resolveEnvExtra(def.env);
-    const job = this.startJob(task, def, extra, { dedupeKey, envExtra, secrets: Object.values(envExtra).filter((v) => v.length >= 4) });
+    const job = this.startJob(task, def, extra, { dedupeKey, envExtra, secrets: Object.values(envExtra).filter((v) => v.length >= 4), beforeSpawn });
     const waitMs = Math.max(0, Math.min(waitSeconds, 60)) * 1000;
     if (waitMs > 0) {
       const raced = await Promise.race([job.promise.then(() => "done" as const), new Promise<"running">((r) => setTimeout(() => r("running"), waitMs))]);
@@ -215,7 +219,7 @@ export class TaskRunner {
    * shellCommand: lewat shell sistem (cmd.exe/sh) untuk pipeline/redirect.
    * Job-nya sama persis dengan run_task: snapshot/get_task_output/cancel_task berlaku.
    */
-  async runAdHoc(spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number; env?: Record<string, string> }, waitSeconds = 55): Promise<Record<string, unknown>> {
+  async runAdHoc(spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number; env?: Record<string, string> }, waitSeconds = 55, beforeSpawn?: () => void): Promise<Record<string, unknown>> {
     const isShell = !!spec.shellCommand;
     if (!isShell) {
       if (!spec.cmd || !spec.cmd.trim() || spec.cmd.length > 500 || spec.cmd.includes("\0")) throw new ToolError("TASK_NOT_ALLOWED", "cmd kosong/melebihi batas");
@@ -235,6 +239,7 @@ export class TaskRunner {
     const envExtra = this.resolveEnvExtra(spec.env);
     const job = this.startJob(label, def, [], {
       cmd: spec.cmd,
+      beforeSpawn,
       args: spec.args ?? [],
       shellCommand: spec.shellCommand,
       displayName: label,
@@ -262,7 +267,7 @@ export class TaskRunner {
     }
   }
 
-  private startJob(task: string, def: TaskDef, extraArgs: string[], override?: { cmd?: string; args?: string[]; shellCommand?: string; displayName?: string; dedupeKey?: string; envExtra?: Record<string, string>; secrets?: string[] }): Job {
+  private startJob(task: string, def: TaskDef, extraArgs: string[], override?: { cmd?: string; args?: string[]; shellCommand?: string; displayName?: string; dedupeKey?: string; envExtra?: Record<string, string>; secrets?: string[]; beforeSpawn?: () => void }): Job {
     this.pruneJobs();
     const id = randomUUID();
     const activeKey = override?.dedupeKey ?? task;
@@ -272,6 +277,8 @@ export class TaskRunner {
     const timeoutMs = def.timeoutMs ?? 300_000;
     const spawnOpts: Parameters<typeof spawn>[2] = {
       cwd: this.root,
+    this.executionGuard();
+    override?.beforeSpawn?.();
       shell: false,
       detached: process.platform !== "win32",
       env: { ...cleanEnv(process.env), ...(override?.envExtra ?? {}) },

@@ -119,7 +119,7 @@ export const ProjectConfigSchema = z.object({
   mcpToolMode: z.enum(["full", "compact"]).optional(),
   // Pengaturan workplan & handoff per-project (<root>/.devbridge/workplan/).
   workplan: WorkplanConfigSchema.optional(),
-  // Profil keamanan perintah bebas: safe (ketat) / dev (default, risky=ask) / full (percaya penuh).
+  // Profil keamanan perintah bebas: safe (default, ketat) / dev (risky=ask) / full (legacy opt-in).
   securityProfile: SecurityProfile.optional(),
   // Profil verifikasi deterministik untuk tool verify_project (quick/full/smoke).
   verify: VerifyConfigSchema.optional(),

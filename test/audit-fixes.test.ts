@@ -411,6 +411,23 @@ function toolData(r: { json: any }): any {
   return text ? JSON.parse(text) : result;
 }
 
+async function rpcWithApprovals(method: string, params: unknown, approvalTool: string) {
+  let settled = false;
+  let approvals = 0;
+  const call = rpc(method, params).finally(() => { settled = true; });
+  for (let i = 0; i < 300 && !settled; i++) {
+    const pending = started.ctx.policy.listPending().find((item) => item.tool === approvalTool);
+    if (pending) {
+      approvals++;
+      started.ctx.policy.decide(pending.id, true);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const result = await call;
+  expect(approvals).toBeGreaterThan(0);
+  return result;
+}
+
 beforeAll(async () => {
   const fakeHome = path.join(tmpdir(), `devbridge-audit-home-${Date.now()}`);
   process.env.USERPROFILE = fakeHome;
@@ -512,7 +529,7 @@ describe("e2e: lapis SOP 1-5", () => {
   });
 
   it("verify_project quick menjalankan profil dari config sampai hijau", async () => {
-    const v = toolData(await rpc("tools/call", { name: "verify_project", arguments: { level: "quick" } }));
+    const v = toolData(await rpcWithApprovals("tools/call", { name: "verify_project", arguments: { level: "quick" } }, "verify_project"));
     expect(v.error).toBeUndefined();
     expect(v.ok).toBe(true);
     expect(v.steps[0].label).toBe("halo");
@@ -521,7 +538,7 @@ describe("e2e: lapis SOP 1-5", () => {
   it("run_shell membaca .env ditolak klasifikasi risiko; run_command node polos berjalan", async () => {
     const evil = toolData(await rpc("tools/call", { name: "run_shell", arguments: { command: "type .env", wait_seconds: 5 } }));
     expect(evil.error).toBe("APPROVAL_DENIED");
-    const ok = toolData(await rpc("tools/call", { name: "run_command", arguments: { cmd: "node", args: ["--version"], wait_seconds: 10 } }));
+    const ok = toolData(await rpcWithApprovals("tools/call", { name: "run_command", arguments: { cmd: "node", args: ["--version"], wait_seconds: 10 } }, "run_command"));
     expect(ok.error).toBeUndefined();
     expect(ok.status).toBe("done");
     expect(ok.output).toMatch(/v\d+\.\d+\.\d+/);

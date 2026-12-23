@@ -263,7 +263,7 @@ function classifySegment(segment: string, cmdHint?: string): SegRisk {
   return { risk: "risky", why: `perintah tidak termasuk pola read-only yang dikenal (${token || "?"})` };
 }
 
-export function classifyCommandRisk(text: string, profile: SecurityProfile = "dev", cmdHint?: string): RiskAssessment {
+export function classifyCommandRisk(text: string, profile: SecurityProfile = "safe", cmdHint?: string): RiskAssessment {
   const t = text ?? "";
 
   for (const { re, why } of ALWAYS_DENY) {

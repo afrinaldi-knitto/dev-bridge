@@ -1,4 +1,5 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { globalConfigDir } from "../auth/token.js";
 import { ToolError } from "./pathGuard.js";
@@ -21,15 +22,15 @@ export function assertVaultName(name: string): void {
 export class VaultStore {
   private entries = new Map<string, string>();
   constructor(private file: string = path.join(globalConfigDir(), "vault.json")) {
-    try {
-      if (existsSync(file)) {
-        const raw = JSON.parse(readFileSync(file, "utf8"));
-        for (const [k, v] of Object.entries(raw?.entries ?? {})) {
-          if (typeof v === "string") this.entries.set(k, v);
-        }
-      }
-    } catch {
-      /* vault belum ada/rusak — mulai kosong */
+    if (!existsSync(file)) return;
+    const raw = JSON.parse(readFileSync(file, "utf8"));
+    if (!raw || typeof raw !== "object" || !raw.entries || typeof raw.entries !== "object" || Array.isArray(raw.entries)) {
+      throw new Error("vault.json rusak: struktur entries tidak valid; vault tidak dimuat.");
+    }
+    for (const [k, v] of Object.entries(raw.entries)) {
+      assertVaultName(k);
+      if (typeof v !== "string" || v.length > MAX_VALUE_CHARS) throw new Error(`vault.json rusak: nilai tidak valid untuk ${k}`);
+      this.entries.set(k, v);
     }
   }
 
@@ -50,13 +51,24 @@ export class VaultStore {
     if (typeof value !== "string" || value.length > MAX_VALUE_CHARS || value.includes("\0")) {
       throw new ToolError("INVALID_VAULT", "nilai vault kosong/melebihi batas");
     }
+    const previous = this.entries.get(name);
     this.entries.set(name, value);
-    this.persist();
+    try { this.persist(); } catch (error) {
+      if (previous === undefined) this.entries.delete(name);
+      else this.entries.set(name, previous);
+      throw error;
+    }
   }
 
   delete(name: string): boolean {
+    const previous = this.entries.get(name);
     const had = this.entries.delete(name);
-    if (had) this.persist();
+    if (had) {
+      try { this.persist(); } catch (error) {
+        this.entries.set(name, previous!);
+        throw error;
+      }
+    }
     return had;
   }
 
@@ -82,12 +94,23 @@ export class VaultStore {
   }
 
   private persist() {
+    const dir = path.dirname(this.file);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { chmodSync(dir, 0o700); } catch { /* Windows ACL profil pengguna berlaku */ }
+    const tmp = path.join(dir, `.${path.basename(this.file)}.tmp-${randomUUID()}`);
+    const fd = openSync(tmp, "wx", 0o600);
     try {
-      mkdirSync(path.dirname(this.file), { recursive: true });
-      writeFileSync(this.file, JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) }, null, 2), { encoding: "utf8", mode: 0o600 });
+      writeFileSync(fd, JSON.stringify({ version: 1, entries: Object.fromEntries(this.entries) }, null, 2), "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    try {
+      renameSync(tmp, this.file);
       try { chmodSync(this.file, 0o600); } catch { /* Windows: ACL profil yang berlaku */ }
-    } catch {
-      /* best-effort */
+    } catch (error) {
+      try { unlinkSync(tmp); } catch { /* abaikan cleanup */ }
+      throw error;
     }
   }
 }

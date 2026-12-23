@@ -142,6 +142,8 @@ async function wrap(ctx: Ctx, tool: string, argsSummary: Record<string, unknown>
   if (tool !== "set_agent_status") {
     ctx.agentStatus.setActivity(d.label, tool, "mcp", { history: d.history });
   }
+    const securityEpoch = ctx.policy.epoch;
+    ctx.policy.assertEpoch(securityEpoch);
   try {
     await ctx.policy.check(tool, `${tool}: ${detail}`);
     const result = await fn();
@@ -226,7 +228,8 @@ async function adhocTool(ctx: Ctx, tool: "run_command" | "run_shell", spec: { cm
   ctx.agentStatus.setActivity(d.label, tool, "mcp");
   try {
     const text = spec.shellCommand ?? `${spec.cmd} ${(spec.args ?? []).join(" ")}`;
-    const risk = classifyCommandRisk(text, ctx.config.securityProfile ?? "dev", spec.cmd);
+    const risk = classifyCommandRisk(text, ctx.config.securityProfile ?? "safe", spec.cmd);
+    const securityEpoch = ctx.policy.epoch;
     await ctx.policy.checkWithRisk(tool, `${tool}: ${d.label}`, risk.decision, risk.reasons);
     let preExecutionCheckpoint: string | undefined;
     if (risk.risk === "risky" && ctx.config.autoCheckpoint) {
@@ -238,7 +241,7 @@ async function adhocTool(ctx: Ctx, tool: "run_command" | "run_shell", spec: { cm
     }
     const elapsedSec = (Date.now() - t0) / 1000;
     const adjustedWait = waitSeconds <= 0 ? 0 : Math.max(5, waitSeconds - elapsedSec);
-    const result = await ctx.tasks.runAdHoc(spec, adjustedWait);
+    const result = await ctx.tasks.runAdHoc(spec, adjustedWait, () => ctx.policy.assertEpoch(securityEpoch));
     const executionStatus = String((result as any)?.status ?? "unknown");
     const exitCode = typeof (result as any)?.exitCode === "number" ? (result as any).exitCode as number : null;
     const executionOk = executionSucceeded(executionStatus, exitCode);
@@ -344,7 +347,7 @@ export function buildServer(ctx: Ctx): McpServer {
       tsconfig: hasTsconfig ? tsconfigSummary(tsRaw) : null,
       git: { ...(await gitInfo(ctx.root)), changedFiles: changed.files, changedTruncated: changed.truncated },
       autoCheckpoint: ctx.config.autoCheckpoint ?? false,
-      securityProfile: ctx.config.securityProfile ?? "dev",
+      securityProfile: ctx.config.securityProfile ?? "safe",
       rules: { sources: (await loadProjectRules(ctx.root, 0)).sources, note: "Muatan lengkap ada di get_project_context / baca AGENTS.md langsung." },
       skills: await listSkills(ctx.root),
       verify: {
@@ -408,7 +411,7 @@ export function buildServer(ctx: Ctx): McpServer {
       const summary = mcpSnaps.map((s) => `${s.name} (${s.scope}, ${s.transport}, ${s.status}${s.trusted ? "" : " — perlu izin pemilik"})`).join("; ");
       headLines.push(`MCP eksternal: ${summary}. Gunakan list_mcp_servers / discover_tools(server?) -> describe_tool -> invoke_tool.`);
     }
-    headLines.push(`Profil: securityProfile=${ctx.config.securityProfile ?? "dev"}; autoVerify=${ctx.config.autoVerify === false ? "off" : `on (${ctx.autoVerify.status}${ctx.autoVerify.ok !== null ? ", ok=" + ctx.autoVerify.ok : ""})`}; verifikasi via verify_project (quick/full${ctx.config.verify?.smoke ? "/smoke" : ""}); tugas R1+ mulai dengan begin_task dan akhiri end_task.`);
+    headLines.push(`Profil: securityProfile=${ctx.config.securityProfile ?? "safe"}; autoVerify=${ctx.config.autoVerify === false ? "off" : `on (${ctx.autoVerify.status}${ctx.autoVerify.ok !== null ? ", ok=" + ctx.autoVerify.ok : ""})`}; verifikasi via verify_project (quick/full${ctx.config.verify?.smoke ? "/smoke" : ""}); tugas R1+ mulai dengan begin_task dan akhiri end_task.`);
     const wpSnap = ctx.workplans.snapshot();
     if (wpSnap.active) {
       headLines.push(`Workplan aktif: panggil resume_task untuk melanjutkan "${wpSnap.active.label}" (task_id=${wpSnap.active.id}).`);
@@ -1008,6 +1011,7 @@ export function buildServer(ctx: Ctx): McpServer {
     annotations: { readOnlyHint: false },
   }, async (a: any) => {
     const t0 = Date.now();
+      const securityEpoch = ctx.policy.epoch;
     const level = (a.level ?? "quick") as VerifyLevel;
     const d = deriveActivityLabel("verify_project", { level });
     ctx.agentStatus.setActivity(d.label, "verify_project", "mcp");
@@ -1015,7 +1019,7 @@ export function buildServer(ctx: Ctx): McpServer {
       await ctx.policy.check("verify_project", `verify_project ${level}`);
       const budget = Math.max(15_000, 80_000 - (Date.now() - t0));
       const result = await runVerifyLevel(
-        { tasks: ctx.tasks, config: ctx.config, askApproval: (detail) => ctx.policy.askApproval("verify_project", detail) },
+        { tasks: ctx.tasks, config: ctx.config, askApproval: (detail) => ctx.policy.askApproval("verify_project", detail), securityEpoch: () => securityEpoch, assertSecurityEpoch: (epoch) => ctx.policy.assertEpoch(epoch) },
         level, budget,
       );
       const summary = result.steps.map((s) => `${s.label}:${s.status} (exit=${s.exitCode ?? "n/a"}${s.job_id ? `, job=${s.job_id}` : ""}; output=${(s.outputTail ?? "").slice(-160).replace(/\s+/g, " ")})`).join("; ");
@@ -1254,19 +1258,20 @@ export function buildServer(ctx: Ctx): McpServer {
       if (!def) throw new ToolError("TASK_NOT_ALLOWED", `task '${a.task}' tidak ada di allowlist`, { hint: `Task tersedia: ${ctx.tasks.listTasks().map((t) => t.name).join(", ")}` });
       if (def.policy === "deny") throw new ToolError("APPROVAL_DENIED", `task ${a.task} dinonaktifkan oleh policy (deny)`);
       // Klasifikasi risiko atas perintah task itu sendiri: pola DENY tetap ditolak walau
-      // task terdaftar. Pola risky pada task terdaftar TIDAK meminta approval ulang per run —
-      // definisi task-nya sudah melewati gerbang registrasi (register_task default ask /
-      // config pemilik); approval tambahan tersedia lewat policy per-task "ask" di bawah.
-      const risk = classifyCommandRisk(`${def.cmd} ${[...def.args, ...Object.values(a.args ?? {})].join(" ")}`, ctx.config.securityProfile ?? "dev", def.cmd);
-      await ctx.policy.check("run_task", `run_task ${a.task}`);
-      if (risk.decision === "deny") {
-        throw new ToolError("APPROVAL_DENIED", `Perintah task ditolak karena pola berbahaya: ${risk.reasons.join("; ")}`, { hint: "Task terdaftar tetap tidak boleh menjalankan pola berbahaya. Ubah definisi task lewat register_task." });
-      }
-      if (def.policy === "ask") await ctx.policy.askApproval(`run_task:${a.task}`, `Jalankan ${def.cmd} ${[...def.args].join(" ")}`);
+      // Task terdaftar tetap dievaluasi ulang setiap kali dijalankan: klasifikasi risiko
+      // dan policy aksi sama-sama berlaku; approval registrasi tidak menjadi izin eksekusi permanen.
+      const risk = classifyCommandRisk(`${def.cmd} ${[...def.args, ...Object.values(a.args ?? {})].join(" ")}`, ctx.config.securityProfile ?? "safe", def.cmd);
+      const securityEpoch = ctx.policy.epoch;
+      await ctx.policy.checkWithRisk(
+        "run_task",
+        `run_task ${a.task}: ${def.cmd} ${[...def.args, ...Object.values(a.args ?? {})].join(" ")}`,
+        def.policy === "ask" && risk.decision === "allow" ? "ask" : risk.decision,
+        risk.reasons,
+      );
       const elapsedSec = (Date.now() - t0) / 1000;
       const requestedWait = a.wait_seconds ?? 55;
       const adjustedWait = requestedWait <= 0 ? 0 : Math.max(5, requestedWait - elapsedSec);
-      const result = await ctx.tasks.run(a.task, a.args ?? {}, adjustedWait);
+      const result = await ctx.tasks.run(a.task, a.args ?? {}, adjustedWait, () => ctx.policy.assertEpoch(securityEpoch));
       const executionStatus = String((result as any)?.status ?? "unknown");
       const exitCode = typeof (result as any)?.exitCode === "number" ? (result as any).exitCode as number : null;
       const executionOk = executionSucceeded(executionStatus, exitCode);

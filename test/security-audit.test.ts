@@ -16,6 +16,7 @@ import { CheckpointStore } from "../src/server/core/checkpoint.js";
 import { runVerifyLevel } from "../src/server/core/verify.js";
 import { PolicyEngine } from "../src/server/core/policy.js";
 import { OAuthService } from "../src/server/auth/oauth.js";
+import { loadTrustedPolicy } from "../src/server/auth/token.js";
 import http from "node:http";
 
 function rawRequest(port: number, method: string, pathReq: string, headers: Record<string, string>, body?: string): Promise<{ status: number; text: string }> {
@@ -210,17 +211,25 @@ describe("F1 agent tidak bisa menulis ulang aturan keamanannya", () => {
 
   it("registerTask tidak mengubah securityProfile/policy runtime; persistPolicy (UI) mengubah", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "devbridge-sec-f1b-"));
+    const previousUserProfile = process.env.USERPROFILE;
+    process.env.USERPROFILE = root;
     try {
       await writeFile(path.join(root, "devbridge.config.json"), JSON.stringify({ securityProfile: "dev", policy: { delete_path: "ask" } }), "utf8");
       const cfg = await loadProjectConfig(root);
       const ctx = createContext({ root, config: cfg, token: "sec-token-sec-token", port: 0 });
       await registerTask(ctx, "t1", { cmd: process.execPath, args: ["--version"] });
+      expect((await ctx.checkpoints.list()).length).toBeGreaterThan(0);
       expect(ctx.config.securityProfile).toBe("dev");
       expect(ctx.policy.get("delete_path")).toBe("ask");
-      expect(ctx.policy.get("register_task")).toBe("allow"); // default baru: registrasi butuh approval
+      expect(ctx.policy.get("register_task")).toBe("ask"); // registrasi task wajib approval
       await persistPolicy(ctx, "delete_path", "allow");
       expect(ctx.policy.get("delete_path")).toBe("allow");
+      expect(loadTrustedPolicy().delete_path).toBe("allow"); // persisted owner policy survives context restart
+      ctx.policy.replaceAll({ delete_path: "deny" });
+      expect(ctx.policy.get("delete_path")).toBe("allow"); // project reload cannot override trusted owner policy
     } finally {
+      if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = previousUserProfile;
       await rm(root, { recursive: true, force: true });
     }
   });

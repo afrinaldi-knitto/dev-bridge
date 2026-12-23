@@ -152,7 +152,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string } = {}): Express 
     res.json({ policy });
   }));
   app.post("/api/killswitch", ah(async (req, res) => {
-    ctx.policy.killSwitch = !!req.body?.on;
+    ctx.policy.setKillSwitch(!!req.body?.on);
     if (ctx.policy.killSwitch) ctx.tasks.cancelAll();
     ctx.bus.emitEvent({ type: "killswitch", on: ctx.policy.killSwitch });
     res.json({ killSwitch: ctx.policy.killSwitch });

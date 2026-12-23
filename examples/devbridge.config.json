@@ -1,6 +1,6 @@
 {
   "autoCheckpoint": false,
-  "securityProfile": "dev",
+  "securityProfile": "safe",
   "verify": {
     "quick": [{ "task": "typecheck" }],
     "full": [{ "task": "typecheck" }, { "task": "test" }, { "task": "build" }]
