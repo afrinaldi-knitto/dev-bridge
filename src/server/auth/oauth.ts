@@ -362,6 +362,21 @@ export class OAuthService {
     return n;
   }
 
+  /** Cabut satu client dinamis: hapus client, semua token/code/pending miliknya, lalu persist. Client statis pemilik tidak dapat dicabut lewat jalur ini. */
+  revokeClient(clientId: string): boolean {
+    if (!clientId || clientId === this.staticClientId) return false;
+    const c = this.clients.get(clientId);
+    if (!c || c.source !== "dynamic") return false;
+    this.clients.delete(clientId);
+    for (const [h, r] of this.accessTokens) if (r.clientId === clientId) this.accessTokens.delete(h);
+    for (const [h, r] of this.refreshTokens) if (r.clientId === clientId) this.refreshTokens.delete(h);
+    for (const [code, r] of this.codes) if (r.clientId === clientId) this.codes.delete(code);
+    for (const [id, p] of this.pending) if (p.clientId === clientId) this.pending.delete(id);
+    this.persistClients();
+    this.persistTokens();
+    return true;
+  }
+
   /** Hapus semua client dinamis beserta token-tokennya (tombol Bersihkan di UI). Client statis tidak disentuh. */
   clearDynamicClients(): number {
     const dynIds = [...this.clients.values()].filter((c) => c.source === "dynamic").map((c) => c.clientId);

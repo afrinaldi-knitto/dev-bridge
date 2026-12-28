@@ -7,19 +7,38 @@ export interface AgentStatusSnapshot {
   updatedAt: string | null;
 }
 
+export type UpdateRuntimeStatus =
+  | "idle"
+  | "available"
+  | "waiting_idle"
+  | "checking"
+  | "building"
+  | "ready_to_apply"
+  | "restarting"
+  | "applied"
+  | "failed";
+
 export type BusEvent =
-  | { type: "agent.status"; status: AgentStatusSnapshot }
-  | { type: "file.changed"; path: string; version?: string; source: "agent" | "ui" | "external" }
-  | { type: "task.started" | "task.output" | "task.done"; jobId: string; task?: string; chunk?: string; exitCode?: number | null }
-  | { type: "approval.requested"; id: string; tool: string; detail: string; requesterPrincipal?: string; fingerprint?: string; epoch?: number; expiresAt?: string }
+  | { type: "agent.status"; status: AgentStatusSnapshot; agentId?: string; agentLabel?: string; projectId?: string }
+  | { type: "file.changed"; path: string; version?: string; source: "agent" | "ui" | "external"; projectId?: string }
+  | {
+      type: "task.started" | "task.output" | "task.done"; jobId: string; task?: string; chunk?: string; exitCode?: number | null;
+      agentId?: string; agentLabel?: string; projectId?: string;
+    }
+  | {
+      type: "approval.requested"; id: string; tool: string; detail: string; requesterPrincipal?: string; fingerprint?: string; epoch?: number; expiresAt?: string;
+      requesterLabel?: string; projectId?: string; projectName?: string;
+    }
   | { type: "approval.resolved"; id: string; decision: string }
   | { type: "activity"; entry: unknown }
   | { type: "tunnel.status"; status: string; url?: string }
   | { type: "checkpoint.created"; id: string }
-  | { type: "workplan.updated"; projectId: string; status: string | null }
+  | { type: "workplan.updated"; projectId: string; status: string | null; agentId?: string }
   | { type: "agents.updated"; agents: unknown[] }
+  | { type: "projects.updated"; projects?: unknown[] }
   | { type: "mcp.updated"; server?: string }
-  | { type: "killswitch"; on: boolean };
+  | { type: "killswitch"; on: boolean }
+  | { type: "update.status"; status: UpdateRuntimeStatus; detail?: string; state?: unknown };
 
 export class EventBus extends EventEmitter {
   emitEvent(e: BusEvent) {

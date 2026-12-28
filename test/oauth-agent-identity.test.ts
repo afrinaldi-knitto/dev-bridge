@@ -1,8 +1,29 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { OAuthService } from "../src/server/auth/oauth.js";
+
+const origHome = process.env.HOME;
+const origUserProfile = process.env.USERPROFILE;
+let tempHome: string | null = null;
+
+afterEach(() => {
+  if (origHome === undefined) delete process.env.HOME;
+  else process.env.HOME = origHome;
+  if (origUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = origUserProfile;
+  if (tempHome) {
+    rmSync(tempHome, { recursive: true, force: true });
+    tempHome = null;
+  }
+});
 
 describe("OAuth MCP agent identity", () => {
   it("memetakan setiap OAuth client ke principal unik dan menolak token tidak valid", () => {
+    tempHome = mkdtempSync(path.join(tmpdir(), "devbridge-oauth-id-"));
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
     const oauth = new OAuthService({ enabled: true, staticClientId: "owner", staticSecret: "owner-secret-value-long-enough" });
     const a = oauth.registerClient({ redirect_uris: ["https://claude.example/callback"], scope: "mcp", client_name: "Claude Desktop" });
     const b = oauth.registerClient({ redirect_uris: ["https://gemini.example/callback"], scope: "mcp", client_name: "Gemini CLI" });

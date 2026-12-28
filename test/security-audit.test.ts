@@ -10,13 +10,13 @@ import { isDenied, isWriteDenied } from "../src/server/core/pathGuard.js";
 import { DEFAULT_DENYLIST, DEFAULT_LIMITS, defaultProjectConfig } from "../src/server/config/defaults.js";
 import { loadProjectConfig } from "../src/server/config/loadConfig.js";
 import { redactSecrets } from "../src/server/util/redact.js";
-import { createContext, persistPolicy, registerTask } from "../src/server/context.js";
+import { createContext, persistPolicy, registerTask, updateExecutionMode } from "../src/server/context.js";
 import { FileService } from "../src/server/core/fileService.js";
 import { CheckpointStore } from "../src/server/core/checkpoint.js";
 import { runVerifyLevel } from "../src/server/core/verify.js";
 import { PolicyEngine } from "../src/server/core/policy.js";
 import { OAuthService } from "../src/server/auth/oauth.js";
-import { loadTrustedPolicy } from "../src/server/auth/token.js";
+import { loadExecutionSettings, loadTrustedPolicy, persistExecutionMode } from "../src/server/auth/token.js";
 import http from "node:http";
 
 function rawRequest(port: number, method: string, pathReq: string, headers: Record<string, string>, body?: string): Promise<{ status: number; text: string }> {
@@ -75,7 +75,7 @@ describe("SEC-01 oauth client_credentials hanya untuk client statis", () => {
       expect(typeof stj.access_token).toBe("string");
     } finally {
       await started.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   });
 });
@@ -219,12 +219,17 @@ describe("F1 agent tidak bisa menulis ulang aturan keamanannya", () => {
       const ctx = createContext({ root, config: cfg, token: "sec-token-sec-token", port: 0 });
       await registerTask(ctx, "t1", { cmd: process.execPath, args: ["--version"] });
       expect((await ctx.checkpoints.list()).length).toBeGreaterThan(0);
-      expect(ctx.config.securityProfile).toBe("dev");
+      expect(ctx.executionMode).toBe("restricted-operations"); // legacy project profile cannot silently select a permissive mode
+      expect(ctx.config.securityProfile).toBe("safe");
       expect(ctx.policy.get("delete_path")).toBe("ask");
       expect(ctx.policy.get("register_task")).toBe("ask"); // registrasi task wajib approval
       await persistPolicy(ctx, "delete_path", "allow");
       expect(ctx.policy.get("delete_path")).toBe("allow");
-      expect(loadTrustedPolicy().delete_path).toBe("allow"); // persisted owner policy survives context restart
+      expect(loadTrustedPolicy().delete_path).toBe("allow"); // canonical execution policy survives context restart
+      await updateExecutionMode(ctx, "autonomous-developer");
+      expect(ctx.executionMode).toBe("autonomous-developer");
+      expect(ctx.config.securityProfile).toBe("dev");
+      expect(loadExecutionSettings(ctx.projectId).mode).toBe("autonomous-developer");
       ctx.policy.replaceAll({ delete_path: "deny" });
       expect(ctx.policy.get("delete_path")).toBe("allow"); // project reload cannot override trusted owner policy
     } finally {
@@ -382,6 +387,55 @@ describe("F6 checkpoint serial, restore symlink-safe, batas ukuran, non-UTF8", (
   });
 });
 
+describe("Execution config migration", () => {
+  it("migrates legacy trustedPolicy into execution.policyOverrides without losing existing entries", async () => {
+    const dir = path.join(fakeHome, ".devbridge");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, "config.json");
+    await writeFile(file, JSON.stringify({ token: "test-token-not-a-real-secret", trustedPolicy: { delete_path: "allow" } }), "utf8");
+
+    expect(loadExecutionSettings("project-migrate-1").policyOverrides.delete_path).toBe("allow");
+    await persistExecutionMode("project-migrate-1", "autonomous-safe");
+
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    expect(saved.trustedPolicy).toBeUndefined();
+    expect(saved.execution.projectModes["project-migrate-1"]).toBe("autonomous-safe");
+    expect(saved.execution.policyOverrides.delete_path).toBe("allow");
+    expect(loadTrustedPolicy().delete_path).toBe("allow");
+  });
+});
+
+describe("Execution mode API", () => {
+  it("defaults to Restricted Operations and persists the selected mode per project", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "devbridge-execution-mode-"));
+    const started = await startDevBridge({ root, port: 0, tunnel: "off", withWatcher: false });
+    const headers = {
+      "x-devbridge-key": started.launchKey,
+      origin: `http://127.0.0.1:${started.port}`,
+      "sec-fetch-site": "same-origin",
+    };
+    try {
+      const initial = await rawRequest(started.port, "GET", "/api/execution", headers);
+      expect(initial.status).toBe(200);
+      expect(JSON.parse(initial.text).mode).toBe("restricted-operations");
+
+      const changed = await rawRequest(started.port, "PUT", "/api/execution", {
+        ...headers,
+        "content-type": "application/json",
+      }, JSON.stringify({ mode: "autonomous-developer" }));
+      expect(changed.status).toBe(200);
+      expect(JSON.parse(changed.text)).toMatchObject({ ok: true, mode: "autonomous-developer", securityProfile: "dev" });
+
+      const reloaded = await rawRequest(started.port, "GET", "/api/execution", headers);
+      expect(JSON.parse(reloaded.text).mode).toBe("autonomous-developer");
+    } finally {
+      // This API test has no running jobs/workplan to freeze; closeForUpdate avoids a shutdown freeze write.
+      await (started as any).closeForUpdate();
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    }
+  });
+});
+
 describe("F9 refresh token expiry", () => {
   it("refresh token baru punya expiresAt; yang kedaluwarsa ditolak dan dihapus", async () => {
     const { createHash } = await import("node:crypto");
@@ -460,7 +514,7 @@ describe("tombol Bersihkan panel Persetujuan", () => {
       await expect(pending).rejects.toMatchObject({ code: "APPROVAL_TIMEOUT" });
     } finally {
       await started.close();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
     function base2(s: StartedDevBridge) { return `http://127.0.0.1:${s.port}`; }
   });

@@ -59,7 +59,7 @@ describe("MCP Hub E2E (isolasi project, trust gate, full & compact, REST API)", 
     if (appA) { await appA.close(); appA = null; }
     if (appB) { await appB.close(); appB = null; }
     await new Promise<void>((r) => remoteServer.close(() => r()));
-    await rm(tmp, { recursive: true, force: true });
+    await rm(tmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   async function mcpRpc(srv: StartedDevBridge, method: string, params: Record<string, unknown> = {}) {
@@ -92,12 +92,14 @@ describe("MCP Hub E2E (isolasi project, trust gate, full & compact, REST API)", 
     await writeFile(
       path.join(projA, "devbridge.config.json"),
       JSON.stringify({
+        mcpToolMode: "full",
         mcpServers: {
-          projonly: { transport: "http", url: remoteUrl, headers: { "X-Secret-Key": "plain-never-leak" } },
+          projonly: { transport: "http", url: remoteUrl, headers: { "X-Secret-Key": "plain-never-leak" }, readOnlyPolicy: "allow" },
         },
       }),
       "utf8",
     );
+    await writeFile(path.join(projB, "devbridge.config.json"), JSON.stringify({ mcpToolMode: "full" }), "utf8");
     appA = await startDevBridge({
       root: projA, port: 0, tunnel: "off", withWatcher: false,
       mcpGlobalFile: globalFile, mcpTrustFile: trustFile, vaultFile,
@@ -180,6 +182,8 @@ describe("MCP Hub E2E (isolasi project, trust gate, full & compact, REST API)", 
     const html = await readFile(path.resolve("public/index.html"), "utf8");
     expect(html).toContain('id="mcpCard"');
     expect(html).toContain('id="mcpDlg"');
+    expect(html).toContain('id="executionCard"');
+    expect(html).toContain('/api/execution');
   });
 
   it("smart discovery -> import 1-klik (vault) -> connect -> invoke -> disconnect -> blokir agent", async () => {
@@ -256,6 +260,22 @@ describe("MCP Hub E2E (isolasi project, trust gate, full & compact, REST API)", 
     // Re-scan sekarang mendeteksi sebagai "installed" (bukan false-positive "changed")
     const discAfter = await (await uiFetch(appA, "/api/mcp/discover")).json();
     expect(discAfter.candidates.find((c: any) => c.name === "extgw")?.status).toBe("installed");
+
+    // Pemilik secara eksplisit mempercayai hint read-only server ini; hint remote sendiri bukan izin.
+    const explicitPolicy = await uiFetch(appA, "/api/mcp/servers", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "extgw",
+        scope: "global",
+        def: {
+          transport: "http",
+          url: remoteUrl,
+          headers: { Authorization: "vault:MCP_EXTGW_AUTHORIZATION" },
+          readOnlyPolicy: "allow",
+        },
+      }),
+    });
+    expect(explicitPolicy.status).toBe(200);
 
     // Connect -> otomatis enable & load tool
     const connRes = await uiFetch(appA, "/api/mcp/servers/extgw/connect", { method: "POST" });

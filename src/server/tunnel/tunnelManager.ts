@@ -1,4 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
 import type { EventBus } from "../util/eventBus.js";
 import { freshEnv, resolveCommand } from "../core/commandEnv.js";
 
@@ -50,10 +53,31 @@ export class TunnelManager {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.lastError = null;
     this.errorTail = [];
+    if (opts.mode === "named") {
+      const tunnelName = (opts.name ?? "").trim();
+      if (!tunnelName) {
+        this.lastError = "Named Tunnel membutuhkan nama tunnel. Untuk langsung jalan tanpa konfigurasi/cert.pem, pilih Quick Tunnel.";
+        this.set("failed");
+        return;
+      }
+      const envCert = process.env.TUNNEL_ORIGIN_CERT?.trim();
+      const certCandidates = envCert
+        ? [envCert]
+        : [
+            path.join(homedir(), ".cloudflared", "cert.pem"),
+            path.join(homedir(), ".cloudflare-warp", "cert.pem"),
+            path.join(homedir(), "cloudflare-warp", "cert.pem"),
+          ];
+      if (!certCandidates.some((c) => existsSync(c))) {
+        this.lastError = "Named Tunnel membutuhkan cert.pem (jalankan `cloudflared tunnel login` terlebih dulu). Untuk langsung jalan tanpa login/cert.pem, pilih Quick Tunnel.";
+        this.set("failed");
+        return;
+      }
+    }
     const args =
       opts.mode === "quick"
         ? ["tunnel", "--url", `http://127.0.0.1:${opts.port}`, "--no-autoupdate"]
-        : ["tunnel", "--no-autoupdate", "run", opts.name!];
+        : ["tunnel", "--no-autoupdate", "run", opts.name!.trim()];
     this.set("starting");
     this.bus.emitEvent({ type: "activity", entry: { tool: "tunnel.start", detail: opts.mode } } as never);
     const proc = spawn(resolveCommand("cloudflared") ?? "cloudflared", args, { stdio: ["ignore", "pipe", "pipe"], shell: false, env: freshEnv(), windowsHide: true });
@@ -114,6 +138,8 @@ export class TunnelManager {
       captureLastError();
       if (!this.lastError) this.lastError = `cloudflared keluar (code=${code ?? "null"}, signal=${signal ?? "null"})`;
       this.set("failed");
+      // Error sertifikat / konfigurasi fatal tidak akan membaik dengan retry otomatis.
+      if (this.lastError && /origin cert|cert\.pem|origincert/i.test(this.lastError)) return;
       this.scheduleRestart();
     });
   }

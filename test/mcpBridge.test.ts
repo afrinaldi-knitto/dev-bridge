@@ -132,6 +132,11 @@ await server.connect(new StdioServerTransport());
       const snap = bridge.listSnapshots().find((s) => s.name === "localmock")!;
       expect(snap.stderrTail).not.toContain("secret-stderr-token-123");
 
+      // Guard dijalankan setelah koneksi siap dan tepat sebelum remote call dikirim.
+      await expect(
+        bridge.callTool("localmock", "add_dynamic_tool", {}, () => { throw new Error("security epoch changed"); }),
+      ).rejects.toThrow("security epoch changed");
+
       // Invalidasi tools/list_changed
       await bridge.callTool("localmock", "add_dynamic_tool", {});
       await new Promise((r) => setTimeout(r, 120));
@@ -215,14 +220,9 @@ await server.connect(new StdioServerTransport());
     await expect(bridge.ensureConnected("redir")).rejects.toThrow(/Gagal menghubungkan|redirect/i);
   });
 
-  it("policy: readOnlyHint=true default allow, mutasi default ask, dan killSwitch memblokir mutasi eksternal", async () => {
+  it("policy: external readOnlyHint is advisory, default ask, and killSwitch blocks all external calls", async () => {
     const policy = new PolicyEngine({}, bus);
-    // Read-only default allow
-    await expect(
-      policy.checkExternalMcp({ server: "s", tool: "read_x", readOnlyHint: true, detail: "read" }),
-    ).resolves.toBeUndefined();
-
-    // Mutasi default ask -> tunggu keputusan UI
+    // readOnlyHint dari server remote tidak cukup untuk auto-allow; default tetap ask.
     let requestedId = "";
     const unsub = bus.subscribe((e) => {
       if (e.type === "approval.requested") {
@@ -231,16 +231,28 @@ await server.connect(new StdioServerTransport());
       }
     });
     await expect(
+      policy.checkExternalMcp({ server: "s", tool: "read_x", readOnlyHint: true, detail: "read", timeoutMs: 2000 }),
+    ).resolves.toBeUndefined();
+    expect(requestedId).toBeTruthy();
+
+    // Tool yang dinyatakan read-only hanya auto-allow bila pemilik mengonfigurasikannya eksplisit.
+    await expect(
+      policy.checkExternalMcp({ server: "s", tool: "trusted_read", readOnlyHint: true, readOnlyPolicy: "allow", detail: "trusted read" }),
+    ).resolves.toBeUndefined();
+
+    // Mutasi juga default ask -> tunggu keputusan UI.
+    requestedId = "";
+    await expect(
       policy.checkExternalMcp({ server: "s", tool: "write_x", readOnlyHint: false, detail: "write", timeoutMs: 2000 }),
     ).resolves.toBeUndefined();
     expect(requestedId).toBeTruthy();
     unsub();
 
-    // Kill switch memblokir mutasi eksternal namun mengizinkan read-only
-    policy.killSwitch = true;
+    // Kill switch memblokir semua panggilan eksternal; metadata read-only tidak dapat mengecualikannya.
+    policy.setKillSwitch(true);
     await expect(
-      policy.checkExternalMcp({ server: "s", tool: "read_x", readOnlyHint: true, detail: "read" }),
-    ).resolves.toBeUndefined();
+      policy.checkExternalMcp({ server: "s", tool: "read_x", readOnlyHint: true, readOnlyPolicy: "allow", detail: "read" }),
+    ).rejects.toThrow(/Kill switch/);
     await expect(
       policy.checkExternalMcp({ server: "s", tool: "write_x", readOnlyHint: false, detail: "write" }),
     ).rejects.toThrow(/Kill switch/);

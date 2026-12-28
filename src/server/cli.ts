@@ -22,6 +22,7 @@ program
   .option("--hostname <host>", "Hostname publik named tunnel, mis. mcp.domainmu.com")
   .option("--launch-key <key>", "Kunci UI yang sudah ditentukan (dipakai saat restart dari UI)")
   .option("--open", "Buka UI di browser")
+  .option("--supervised-worker", "Internal: jalankan sebagai worker di bawah master supervisor")
   .action(async (o: any) => {
     const rootGiven = typeof o.root === "string" && o.root.trim().length > 0;
     const root = path.resolve(rootGiven ? o.root : process.cwd());
@@ -38,52 +39,69 @@ program
       console.error("[devbridge] --tunnel harus quick|named|off");
       process.exit(1);
     }
-    const started = await startDevBridge({ root, port, tunnel, tunnelName: o.name, hostname: o.hostname, launchKey: o.launchKey, withWatcher: rootGiven ? undefined : false });
-    const token = started.ctx.token;
-    const uiUrl = `http://127.0.0.1:${started.port}/?k=${started.launchKey}`;
+
+    const supervisedWorker = !!o.supervisedWorker || process.env.DEVBRIDGE_SUPERVISED === "1";
+    if (supervisedWorker) {
+      // Mode worker: server HTTP/MCP saja. Tunnel dikelola master agar URL quick tunnel tidak berubah saat update.
+      const started = await startDevBridge({ root, port, tunnel: "off", launchKey: o.launchKey, withWatcher: rootGiven ? undefined : false, supervised: true });
+      const token = started.ctx.token;
+      const uiUrl = `http://127.0.0.1:${started.port}/?k=${started.launchKey}`;
+      console.log("\nDevBridge siap (worker supervised).");
+      console.log(`  Root        : ${root}${rootGiven ? "" : "   (sementara: pilih folder project di layar Hubungkan)"}`);
+      console.log(`  UI (lokal)  : ${uiUrl}${rootGiven ? "" : "&connect=1"}`);
+      console.log(`  MCP (lokal) : http://127.0.0.1:${started.port}/mcp`);
+      console.log(`  Token MCP   : ${token}   (mask: ${maskToken(token)})`);
+      if (o.open || !rootGiven) openBrowser(uiUrl + (rootGiven ? "" : "&connect=1"));
+      let shuttingDown = false;
+      const shutdown = async (code = 0) => {
+        if (shuttingDown) { process.exit(code || 130); }
+        shuttingDown = true;
+        console.log("\n[devbridge] worker berhenti...");
+        const force = setTimeout(() => { process.exit(1); }, 5000);
+        try { await started.close(); } catch { /* ignore */ } finally { clearTimeout(force); }
+        process.exit(code);
+      };
+      started.ctx.onShutdownRequest = () => { void shutdown(0); };
+      process.on("SIGINT", () => { void shutdown(0); });
+      process.on("SIGTERM", () => { void shutdown(0); });
+      process.on("message", (msg: any) => {
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "worker.shutdown") void shutdown(0);
+        if (msg.type === "worker.restart_now") void shutdown(75);
+      });
+      try { (process as any).send?.({ type: "worker.ready", port: started.port }); } catch { /* ignore */ }
+      return;
+    }
+
+    // Mode default: master supervisor. Tunnel tetap hidup di master; worker bisa di-restart untuk Local Build & Apply.
+    const token = await loadOrCreateToken();
+    const launchKey = (typeof o.launchKey === "string" && o.launchKey.trim()) ? o.launchKey.trim() : (await import("node:crypto")).randomBytes(24).toString("base64url");
+    const uiUrl = `http://127.0.0.1:${port}/?k=${launchKey}`;
     console.log("\nDevBridge siap.");
     console.log(`  Root        : ${root}${rootGiven ? "" : "   (sementara: pilih folder project di layar Hubungkan)"}`);
     console.log(`  UI (lokal)  : ${uiUrl}${rootGiven ? "" : "&connect=1"}`);
-    console.log(`  MCP (lokal) : http://127.0.0.1:${started.port}/mcp`);
+    console.log(`  MCP (lokal) : http://127.0.0.1:${port}/mcp`);
     console.log(`  Token MCP   : ${token}   (mask: ${maskToken(token)})`);
     console.log("  Di Claude: Customize -> Connectors -> Add custom connector, URL = <url-publik>/mcp, header Authorization: Bearer <token>.");
     console.log("  Di Gemini: Settings -> Connected Apps -> Add a custom app, URL = <url-publik>/mcp (Client ID/Secret boleh kosong = DCR otomatis; setujui di panel OAuth UI lokal). Kredensial manual: devbridge oauth.");
     console.log("  Bila header Authorization ditolak, pakai secret-path: <url-publik>/mcp/<token> tanpa header.\n");
-    if (tunnel !== "off") console.log(`  Tunnel '${tunnel}' starting… pantau URL publik di UI (panel Connection).\n`);
-    // Tanpa --root: langsung buka layar Hubungkan agar folder project bisa dipilih dari UI.
+    if (tunnel !== "off") console.log(`  Tunnel '${tunnel}' starting... pantau URL publik di UI (panel Connection).\n`);
     if (o.open || !rootGiven) openBrowser(uiUrl + (rootGiven ? "" : "&connect=1"));
-    // Shutdown guarded: Ctrl+C berulang TIDAK lagi mencetak "berhenti…" tanpa henti.
-    // Tekanan kedua = keluar paksa; buntu >5 dtk juga dipaksa. Tombol Berhenti di UI
-    // memanggil fungsi yang sama lewat ctx.onShutdownRequest.
-    let shuttingDown = false;
-    const shutdown = async () => {
-      if (shuttingDown) {
-        console.log("\n[devbridge] ditekan lagi — memaksa berhenti…");
-        process.exit(130);
-      }
-      shuttingDown = true;
-      console.log("\n[devbridge] berhenti… (tunnel & task dimatikan)");
-      // JANGAN unref: timer ini jaminan terakhir proses selalu keluar walau close() macet.
-      const force = setTimeout(() => {
-        console.log("[devbridge] tidak merespons dalam 5 dtk, memaksa berhenti…");
-        process.exit(1);
-      }, 5000);
-      try {
-        await started.close();
-      } catch (e) {
-        // Error di close() TIDAK boleh membatalkan keluar proses — dulu process.exit
-        // terlewati bila close() throw, menyisakan proses hidup memegang port.
-        console.log(`[devbridge] close() error: ${(e as Error)?.message ?? e} — tetap keluar`);
-      } finally {
-        clearTimeout(force);
-      }
-      process.exit(0);
-    };
-    started.ctx.onShutdownRequest = () => { void shutdown(); };
-    process.on("SIGINT", shutdown);
-    process.on("SIGTERM", shutdown);
-  });
 
+    const { runMaster } = await import("./supervisor/master.js");
+    const workerScript = path.resolve(process.argv[1] ?? "");
+    const workerArgs = ["start", "--root", root, "--port", String(port), "--tunnel", "off", "--launch-key", launchKey, "--supervised-worker"];
+    await runMaster({
+      root,
+      port,
+      tunnel,
+      tunnelName: o.name,
+      hostname: o.hostname,
+      launchKey,
+      workerScript,
+      workerArgs,
+    });
+  });
 program
   .command("token")
   .description("Tampilkan token MCP (rotasi dengan --rotate)")

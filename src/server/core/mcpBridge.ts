@@ -718,13 +718,14 @@ export class McpBridgeManager {
     return tools.find((t) => t.tool === parsed.tool) ?? null;
   }
 
-  async callTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<{
+  async callTool(serverName: string, toolName: string, args: Record<string, unknown>, beforeCall?: () => void): Promise<{
     ok: boolean;
     isError: boolean;
     content: unknown;
     truncated?: boolean;
   }> {
     const rt = await this.ensureConnected(serverName);
+    beforeCall?.();
     const timeoutMs = rt.spec.def.timeoutMs ?? 60_000;
     const res = await withTimeout(
       rt.client!.callTool({ name: toolName, arguments: args }),
