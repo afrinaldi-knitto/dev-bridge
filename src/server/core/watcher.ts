@@ -5,6 +5,7 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import ignorePkg from "ignore";
 import type { EventBus } from "../util/eventBus.js";
+import { projectIdOf } from "./workplan.js";
 
 // `ignore` memakai export gaya CJS; normalisasi agar aman di ESM/NodeNext.
 const ignore: any = (ignorePkg as any)?.default ?? (ignorePkg as any);
@@ -93,7 +94,7 @@ export function startWatcher(root: string, bus: EventBus, opts: { usePolling?: b
       const version = await hashIfSmall(abs, internal?.version ? Number.MAX_SAFE_INTEGER : undefined);
       if (internal && internal.expiresAt >= Date.now() && internal.version === version) return;
       if (internal) recentInternal.delete(rel);
-      bus.emitEvent({ type: "file.changed", path: rel, version, source: "external" });
+      bus.emitEvent({ type: "file.changed", path: rel, version, source: "external", projectId: projectIdOf(root) });
     }, 150));
   };
   w.on("change", emit);

@@ -16,6 +16,10 @@ export interface WorkplanStep {
   title: string;
   status: StepStatus;
   note?: string;
+  /** Step ID yang wajib berstatus done sebelum langkah ini dapat dijalankan. */
+  dependsOn?: string[];
+  /** Principal agent yang mengklaim langkah in_progress. */
+  assignedAgent?: string;
   touchedFiles: string[];
   milestoneCheckpointId?: string | null;
   updatedAt: string;
@@ -80,7 +84,10 @@ export interface WorkplanSnapshot {
   projectId: string;
   projectName: string;
   root: string;
+  /** Workplan agent yang diminta (atau satu-satunya workplan aktif untuk kompatibilitas lama). */
   active: Workplan | null;
+  /** Semua workplan aktif terisolasi per agent. */
+  actives: Workplan[];
   history: Workplan[];
 }
 
@@ -89,6 +96,7 @@ export interface WorkplanStepInput {
   title?: string;
   status?: StepStatus;
   note?: string;
+  dependsOn?: string[];
 }
 
 export interface WorkplanLiveFacts {
@@ -133,11 +141,13 @@ function normalizeStepsInput(input?: (string | WorkplanStepInput)[]): WorkplanSt
       const title = clip(item.title ?? "", 200);
       if (!title) return null;
       const id = item.id && /^[A-Za-z0-9_-]{1,32}$/.test(item.id) ? item.id : `s${idx + 1}`;
+      const dependsOn = [...new Set((item.dependsOn ?? []).filter((dep) => typeof dep === "string" && dep.trim()))];
       return {
         id,
         title,
-        status: item.status ?? (idx === 0 ? "in_progress" : "pending"),
+        status: item.status ?? (idx === 0 && dependsOn.length === 0 ? "in_progress" : "pending"),
         note: item.note ? clip(item.note, MAX_NOTE_CHARS) : undefined,
+        dependsOn,
         touchedFiles: [],
         updatedAt: now,
       };
@@ -175,17 +185,67 @@ function relativeAge(iso: string): string {
  *   otomatis server (idle freeze, shutdown/project_switch, recovery crash).
  * - Semua tulis memakai antrean serial + atomicWrite agar JSON tidak pernah rusak.
  */
+function validateStepDependencies(steps: WorkplanStep[]): void {
+  const byId = new Map<string, WorkplanStep>();
+  for (const step of steps) {
+    if (byId.has(step.id)) {
+      throw new ToolError("INVALID_WORKPLAN_DEPENDENCY", `ID langkah duplikat: ${step.id}`);
+    }
+    byId.set(step.id, step);
+  }
+  const activeSteps = steps.filter((step) => step.status === "in_progress");
+  if (activeSteps.length > 1) {
+    throw new ToolError("WORKPLAN_STEP_CONCURRENCY", "Hanya satu langkah workplan yang boleh berstatus in_progress.");
+  }
+  for (const step of steps) {
+    for (const dependency of step.dependsOn ?? []) {
+      if (dependency === step.id) {
+        throw new ToolError("INVALID_WORKPLAN_DEPENDENCY", `Langkah ${step.id} tidak boleh bergantung pada dirinya sendiri.`);
+      }
+      const prerequisite = byId.get(dependency);
+      if (!prerequisite) {
+        throw new ToolError("INVALID_WORKPLAN_DEPENDENCY", `Dependensi ${dependency} pada langkah ${step.id} tidak ditemukan.`);
+      }
+      if (step.status === "in_progress" && prerequisite.status !== "done") {
+        throw new ToolError("WORKPLAN_DEPENDENCY_BLOCKED", `Langkah ${step.id} belum dapat dijalankan karena ${dependency} belum selesai.`);
+      }
+    }
+  }
+
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (id: string) => {
+    if (visiting.has(id)) throw new ToolError("WORKPLAN_DEPENDENCY_CYCLE", `Dependency cycle terdeteksi pada langkah ${id}.`);
+    if (visited.has(id)) return;
+    visiting.add(id);
+    for (const dependency of byId.get(id)?.dependsOn ?? []) visit(dependency);
+    visiting.delete(id);
+    visited.add(id);
+  };
+  for (const id of byId.keys()) visit(id);
+}
+
+function readySteps(steps: WorkplanStep[]): WorkplanStep[] {
+  const byId = new Map(steps.map((step) => [step.id, step]));
+  if (steps.some((step) => step.status === "in_progress")) return [];
+  return steps.filter((step) =>
+    step.status === "pending" &&
+    (step.dependsOn ?? []).every((dependency) => byId.get(dependency)?.status === "done")
+  );
+}
+
 export class WorkplanStore {
   readonly projectId: string;
   private projectName: string;
-  private active: Workplan | null = null;
+  /** Workplan aktif TERISOLASI per agent (kunci = assignedAgent/creator). */
+  private actives = new Map<string, Workplan>();
   private history: Workplan[] = [];
   private loaded = false;
   private chain: Promise<unknown> = Promise.resolve();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private config: Required<WorkplanStoreConfig>;
-  private onIdleFreeze?: () => Promise<void> | void;
+  private onIdleFreeze?: (agentId: string) => Promise<void> | void;
 
   constructor(
     readonly root: string,
@@ -206,8 +266,52 @@ export class WorkplanStore {
     if (name && name.trim()) this.projectName = name.trim();
   }
 
-  setOnIdleFreeze(fn: () => Promise<void> | void) {
+  setOnIdleFreeze(fn: (agentId: string) => Promise<void> | void) {
     this.onIdleFreeze = fn;
+  }
+
+  private static keyOf(wp: Workplan): string {
+    return wp.assignedAgent || wp.createdByAgent || "static:shared";
+  }
+
+  /** Satu-satunya workplan aktif (kompatibilitas lama); null bila nol atau banyak. */
+  private primaryLocked(): Workplan | null {
+    if (this.actives.size === 1) return [...this.actives.values()][0]!;
+    return null;
+  }
+
+  private findByIdLocked(taskId: string): Workplan | null {
+    for (const wp of this.actives.values()) if (wp.id === taskId) return wp;
+    return null;
+  }
+
+  /** Resolusi workplan: taskId eksplisit menang; lalu milik agent; lalu satu-satunya (legacy). */
+  private resolveLocked(taskId: string | undefined, agentId?: string): Workplan | null {
+    if (taskId) return this.findByIdLocked(taskId);
+    if (agentId) return this.actives.get(agentId) ?? null;
+    return this.primaryLocked();
+  }
+
+  /** Mantan pemilik yang baru saja menyerahkan workplan tidak boleh mengambilnya kembali diam-diam. */
+  isPreviousOwner(wp: Workplan, agentId: string): boolean {
+    const last = wp.assignmentHistory?.at(-1);
+    return !!last && last.fromAgent === agentId && last.toAgent === wp.assignedAgent && agentId !== wp.assignedAgent;
+  }
+
+  /** Pindahkan workplan ke agent baru (adopt/handoff): kunci map + step in_progress ikut dialihkan. */
+  private reassignLocked(wp: Workplan, toAgent: string, note?: string) {
+    const from = wp.assignedAgent || "";
+    if (from && from !== toAgent) {
+      this.actives.delete(from);
+      wp.assignmentHistory ??= [];
+      wp.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: from, toAgent: clip(toAgent, 100), ...(note ? { note: clip(note, 240) } : {}) });
+      if (wp.assignmentHistory.length > 50) wp.assignmentHistory.splice(0, wp.assignmentHistory.length - 50);
+    }
+    wp.assignedAgent = clip(toAgent, 100);
+    for (const s of wp.steps) {
+      if (s.status === "in_progress" && s.assignedAgent && s.assignedAgent !== toAgent) s.assignedAgent = clip(toAgent, 100);
+    }
+    this.actives.set(WorkplanStore.keyOf(wp), wp);
   }
 
   applyConfig(cfg?: WorkplanStoreConfig) {
@@ -215,7 +319,7 @@ export class WorkplanStore {
     if (cfg.idleFreezeMinutes !== undefined) this.config.idleFreezeMinutes = Math.min(120, Math.max(1, cfg.idleFreezeMinutes));
     if (cfg.autoBackupOnActiveTask !== undefined) this.config.autoBackupOnActiveTask = cfg.autoBackupOnActiveTask;
     if (cfg.maxHistory !== undefined) this.config.maxHistory = Math.min(100, Math.max(1, cfg.maxHistory));
-    if (this.active?.status === "in_progress") this.resetIdleTimer();
+    for (const [key, wp] of this.actives) if (wp.status === "in_progress") this.resetIdleTimer(key);
   }
 
   get autoBackupOnActiveTask(): boolean {
@@ -238,36 +342,47 @@ export class WorkplanStore {
     return run;
   }
 
-  private emitUpdated() {
+  private emitUpdated(agentId?: string) {
     this.bus.emitEvent({
       type: "workplan.updated",
       projectId: this.projectId,
-      status: this.active?.status ?? null,
+      status: agentId ? (this.actives.get(agentId)?.status ?? null) : (this.primaryLocked()?.status ?? null),
+      ...(agentId ? { agentId } : {}),
     });
   }
 
-  private clearIdleTimer() {
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
+  private clearIdleTimer(key?: string) {
+    if (key) {
+      const t = this.idleTimers.get(key);
+      if (t) clearTimeout(t);
+      this.idleTimers.delete(key);
+      return;
     }
+    for (const t of this.idleTimers.values()) clearTimeout(t);
+    this.idleTimers.clear();
   }
 
-  private resetIdleTimer() {
-    this.clearIdleTimer();
-    if (!this.active || this.active.status !== "in_progress") return;
-    const ms = this.config.idleFreezeMinutes * 60_000;
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      if (this.active?.status === "in_progress") {
-        if (this.onIdleFreeze) {
-          void Promise.resolve(this.onIdleFreeze()).catch(() => {});
-        } else {
-          void this.freeze("idle_timeout").catch(() => {});
+  private resetIdleTimer(agentKey?: string) {
+    const entries = agentKey
+      ? [[agentKey, this.actives.get(agentKey)] as const]
+      : [...this.actives.entries()];
+    for (const [key, wp] of entries) {
+      this.clearIdleTimer(key);
+      if (!wp || wp.status !== "in_progress") continue;
+      const ms = this.config.idleFreezeMinutes * 60_000;
+      const timer = setTimeout(() => {
+        this.idleTimers.delete(key);
+        if (this.actives.get(key)?.status === "in_progress") {
+          if (this.onIdleFreeze) {
+            void Promise.resolve(this.onIdleFreeze(key)).catch(() => {});
+          } else {
+            void this.freeze("idle_timeout", {}, key).catch(() => {});
+          }
         }
-      }
-    }, ms);
-    this.idleTimer.unref?.();
+      }, ms);
+      timer.unref?.();
+      this.idleTimers.set(key, timer);
+    }
   }
 
   private cancelFlushTimer() {
@@ -288,8 +403,9 @@ export class WorkplanStore {
 
   private async writeActiveLocked() {
     await mkdir(this.dir(), { recursive: true });
-    if (this.active) {
-      await atomicWrite(this.activeFile(), JSON.stringify(this.active, null, 2) + "\n");
+    if (this.actives.size > 0) {
+      // Format v2: banyak workplan terisolasi. Format lama (objek tunggal) tetap terbaca saat load.
+      await atomicWrite(this.activeFile(), JSON.stringify({ version: 2, workplans: [...this.actives.values()] }, null, 2) + "\n");
     } else {
       await unlink(this.activeFile()).catch(() => {});
     }
@@ -315,23 +431,30 @@ export class WorkplanStore {
         this.history = [];
       }
       try {
-        const raw = JSON.parse(await readFile(this.activeFile(), "utf8")) as Workplan;
-        if (raw && typeof raw.id === "string" && Array.isArray(raw.steps)) {
-          this.active = raw;
-          if (this.active.projectName) this.projectName = this.projectName || this.active.projectName;
+        const raw = JSON.parse(await readFile(this.activeFile(), "utf8")) as any;
+        const list: Workplan[] = raw?.version === 2 && Array.isArray(raw.workplans)
+          ? raw.workplans
+          : raw && typeof raw.id === "string" && Array.isArray(raw.steps)
+            ? [raw as Workplan]
+            : [];
+        this.actives.clear();
+        let recovered = false;
+        for (const item of list) {
+          if (!item || typeof item.id !== "string" || !Array.isArray(item.steps)) continue;
+          if (item.projectName) this.projectName = this.projectName || item.projectName;
           // Bila sebelumnya masih in_progress padahal server baru start ulang,
           // artinya sesi terputus (crash/restart/limit) -> tandai interrupted.
-          if (this.active.status === "in_progress") {
-            this.active.status = "interrupted";
-            this.active.freezeReason = this.active.freezeReason ?? "server_shutdown";
-            this.active.updatedAt = new Date().toISOString();
-            await this.writeActiveLocked();
+          if (item.status === "in_progress") {
+            item.status = "interrupted";
+            item.freezeReason = item.freezeReason ?? "server_shutdown";
+            item.updatedAt = new Date().toISOString();
+            recovered = true;
           }
-        } else {
-          this.active = null;
+          this.actives.set(WorkplanStore.keyOf(item), item);
         }
+        if (recovered) await this.writeActiveLocked();
       } catch {
-        this.active = null;
+        this.actives.clear();
       }
       this.loaded = true;
       return this.snapshot();
@@ -342,26 +465,98 @@ export class WorkplanStore {
     if (!this.loaded) await this.load();
   }
 
-  getActive(): Workplan | null {
-    return this.active ? structuredClone(this.active) : null;
+  /** Workplan milik agent; tanpa agentId tetap kompatibel lama (satu-satunya workplan). */
+  getActive(agentId?: string): Workplan | null {
+    const wp = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+    return wp ? structuredClone(wp) : null;
+  }
+
+  getById(taskId: string): Workplan | null {
+    const wp = this.findByIdLocked(taskId);
+    return wp ? structuredClone(wp) : null;
+  }
+
+  /** Semua workplan aktif; dengan agentId hanya milik agent itu. */
+  activesList(agentId?: string): Workplan[] {
+    if (agentId) {
+      const wp = this.actives.get(agentId);
+      return wp ? [structuredClone(wp)] : [];
+    }
+    return [...this.actives.values()].map((w) => structuredClone(w));
+  }
+
+  listReadySteps(agentId?: string): WorkplanStep[] {
+    const wp = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+    if (!wp) return [];
+    return readySteps(wp.steps).map((step) => structuredClone(step));
+  }
+
+  async claimNextStep(agent: string): Promise<{ claimed: boolean; step: WorkplanStep | null; readyCount: number }> {
+    await this.ensureLoaded();
+    return this.serial(async () => {
+      const wp = this.actives.get(agent) ?? null;
+      if (!wp) throw new ToolError("NOT_FOUND", "Belum ada workplan aktif milik agent ini untuk project ini.", { hint: "Panggil begin_task untuk memulai workplan baru, atau resume_task dengan task_id workplan yang berhenti." });
+      if (wp.assignedAgent && wp.assignedAgent !== agent && isAuthenticatedAgentId(wp.assignedAgent)) {
+        throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`);
+      }
+
+      const running = wp.steps.find((step) => step.status === "in_progress");
+      if (running) {
+        if (running.assignedAgent && running.assignedAgent !== agent) {
+          throw new ToolError("WORKPLAN_STEP_CLAIMED", `Langkah ${running.id} sedang diklaim agent lain.`, { stepId: running.id, assignedAgent: running.assignedAgent });
+        }
+        if (!running.assignedAgent) {
+          running.assignedAgent = agent;
+          running.updatedAt = new Date().toISOString();
+          wp.updatedAt = running.updatedAt;
+          wp.lastActivityAt = running.updatedAt;
+          await this.writeActiveLocked();
+          this.resetIdleTimer();
+          this.emitUpdated();
+        }
+        return { claimed: false, step: structuredClone(running), readyCount: 0 };
+      }
+
+      const ready = readySteps(wp.steps);
+      const next = ready[0];
+      if (!next) return { claimed: false, step: null, readyCount: 0 };
+
+      const now = new Date().toISOString();
+      next.status = "in_progress";
+      next.assignedAgent = agent;
+      next.updatedAt = now;
+      wp.updatedAt = now;
+      wp.lastActivityAt = now;
+      await this.writeActiveLocked();
+      this.resetIdleTimer();
+      this.emitUpdated();
+      return { claimed: true, step: structuredClone(next), readyCount: ready.length };
+    });
   }
 
   activeTarget(agentId?: string): { id: string; stepId?: string } | null {
-    if (!this.active || (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) || (this.active.status !== "in_progress" && this.active.status !== "paused" && this.active.status !== "interrupted")) {
+    const wp = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+    if (!wp || (wp.status !== "in_progress" && wp.status !== "paused" && wp.status !== "interrupted")) {
       return null;
     }
-    const step = this.active.steps.find((s) => s.status === "in_progress");
-    return { id: this.active.id, stepId: step?.id };
+    const step = wp.steps.find((s) => s.status === "in_progress");
+    return { id: wp.id, stepId: step?.id };
   }
 
-  snapshot(): WorkplanSnapshot {
+  snapshot(agentId?: string): WorkplanSnapshot {
+    const actives = [...this.actives.values()].map((w) => structuredClone(w));
     return {
       projectId: this.projectId,
       projectName: this.projectName,
       root: this.root,
-      active: this.active ? structuredClone(this.active) : null,
+      active: agentId ? (this.actives.get(agentId) ? structuredClone(this.actives.get(agentId)!) : null) : actives.length === 1 ? actives[0]! : null,
+      actives,
       history: this.history.slice(-this.config.maxHistory).map((h) => structuredClone(h)),
     };
+  }
+
+  snapshotAll(): WorkplanSnapshot {
+    return this.snapshot();
   }
 
   private async syncLegacyHandoff(wp: Workplan) {
@@ -394,19 +589,19 @@ export class WorkplanStore {
   }): Promise<{ conflict: true; active: Workplan } | { conflict: false; workplan: Workplan }> {
     await this.ensureLoaded();
     return this.serial(async () => {
-      if (this.active && !input.forceNew) {
-        return { conflict: true, active: structuredClone(this.active) };
+      const agentKey = input.agent || "static:shared";
+      const ownActive = this.actives.get(agentKey) ?? null;
+      if (ownActive && !input.forceNew) {
+        return { conflict: true, active: structuredClone(ownActive) };
       }
-      if (this.active && input.forceNew && this.active.assignedAgent && isAuthenticatedAgentId(this.active.assignedAgent) && input.agent &&
-          input.agent !== this.active.assignedAgent && input.agent !== this.active.createdByAgent) {
-        throw new ToolError("WORKPLAN_ASSIGNED", "Workplan aktif dimiliki agent lain; force_new tidak dapat mengambil alih tanpa handoff.");
-      }
-      if (this.active && input.forceNew) {
-        this.active.status = "aborted";
-        this.active.endedAt = new Date().toISOString();
-        this.active.updatedAt = this.active.endedAt;
-        this.active.guidance = "Digantikan workplan baru (force_new=true).";
-        this.history = [...this.history.filter((h) => h.id !== this.active!.id), this.active].slice(-this.config.maxHistory);
+      if (ownActive && input.forceNew) {
+        ownActive.status = "aborted";
+        ownActive.endedAt = new Date().toISOString();
+        ownActive.updatedAt = ownActive.endedAt;
+        ownActive.guidance = "Digantikan workplan baru (force_new=true).";
+        this.actives.delete(agentKey);
+        this.clearIdleTimer(agentKey);
+        this.history = [...this.history.filter((h) => h.id !== ownActive!.id), ownActive].slice(-this.config.maxHistory);
         await this.writeHistoryLocked();
       }
       const now = new Date().toISOString();
@@ -437,11 +632,12 @@ export class WorkplanStore {
         lastDiagnostics: [],
         recentTimeline: [{ at: now, tool: "begin_task", summary: clip(`Mulai: ${label}`, MAX_SUMMARY_CHARS), ok: true }],
       };
-      this.active = wp;
+      validateStepDependencies(wp.steps);
+      this.actives.set(WorkplanStore.keyOf(wp), wp);
       this.cancelFlushTimer();
       await this.writeActiveLocked();
-      this.resetIdleTimer();
-      this.emitUpdated();
+      this.resetIdleTimer(agentKey);
+      this.emitUpdated(agentKey);
       return { conflict: false, workplan: structuredClone(wp) };
     });
   }
@@ -455,26 +651,27 @@ export class WorkplanStore {
     status?: "in_progress" | "paused" | "aborted";
     milestoneCheckpointId?: string | null;
     milestoneForStepIds?: string[];
-  }): Promise<{ workplan: Workplan; newlyDoneStepIds: string[]; archived: boolean }> {
+  }): Promise<{ workplan: Workplan; newlyDoneStepIds: string[]; archived: boolean; previousAssignee?: string }> {
     await this.ensureLoaded();
     return this.serial(async () => {
-      if (!this.active) {
-        throw new ToolError("NOT_FOUND", "Belum ada workplan aktif untuk project ini.", { hint: "Panggil begin_task terlebih dulu." });
+      const wp = this.resolveLocked(input.taskId, input.agent);
+      if (!wp) {
+        throw new ToolError("NOT_FOUND", "Belum ada workplan aktif milik agent ini untuk project ini.", { hint: "Panggil begin_task terlebih dulu, atau resume_task dengan task_id workplan yang berhenti." });
       }
-      if (input.taskId && input.taskId !== this.active.id) {
-        throw new ToolError("NOT_FOUND", `task_id tidak cocok dengan workplan aktif project ini (${this.projectName}).`, { activeTaskId: this.active.id });
-      }
-      const wp = this.active;
+      const previousAssignee = wp.assignedAgent;
       if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
-        if (isAuthenticatedAgentId(wp.assignedAgent)) {
-          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Minta handoff_workplan sebelum mengubah workplan ini." });
+        if (wp.status === "in_progress" && isAuthenticatedAgentId(wp.assignedAgent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent} dan masih berstatus in_progress.`, { assignedAgent: wp.assignedAgent, hint: "Tunggu agent pemegang berhenti (paused/interrupted), minta handoff_workplan, atau ambil alih via resume_task dengan persetujuan UI pemilik (takeover)." });
         }
-        wp.assignmentHistory ??= [];
-        wp.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: wp.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
-        wp.assignedAgent = clip(input.agent, 100);
+        if (this.isPreviousOwner(wp, input.agent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Anda baru saja menyerahkan workplan ini; jangan mengambilnya kembali tanpa resume_task takeover." });
+        }
+        // Pemilik berhenti (paused/interrupted): agent lain boleh melanjutkan & mengadopsinya.
+        this.reassignLocked(wp, input.agent, `Disiapkan/dilanjutkan agent lain setelah workplan berhenti (${wp.status})`);
       }
       const now = new Date().toISOString();
       const newlyDoneStepIds: string[] = [];
+      const previousSteps = structuredClone(wp.steps);
 
       if (input.steps?.length) {
         for (const patch of input.steps) {
@@ -488,6 +685,7 @@ export class WorkplanStore {
             if (patch.title !== undefined && patch.title.trim()) existing.title = clip(patch.title, 200);
             if (patch.status !== undefined) existing.status = patch.status;
             if (patch.note !== undefined) existing.note = clip(patch.note, MAX_NOTE_CHARS);
+            if (patch.dependsOn !== undefined) existing.dependsOn = [...new Set(patch.dependsOn.filter((dep) => typeof dep === "string" && dep.trim()))];
             existing.updatedAt = now;
             if (prevStatus !== "done" && existing.status === "done") newlyDoneStepIds.push(existing.id);
           } else if (patch.title?.trim()) {
@@ -498,12 +696,19 @@ export class WorkplanStore {
               title: clip(patch.title, 200),
               status,
               note: patch.note ? clip(patch.note, MAX_NOTE_CHARS) : undefined,
+              dependsOn: patch.dependsOn ? [...new Set(patch.dependsOn.filter((dep) => typeof dep === "string" && dep.trim()))] : [],
               touchedFiles: [],
               updatedAt: now,
             });
             if (status === "done") newlyDoneStepIds.push(id);
           }
         }
+      }
+      try {
+        validateStepDependencies(wp.steps);
+      } catch (error) {
+        wp.steps = previousSteps;
+        throw error;
       }
       if (input.decisions?.length) {
         for (const raw of input.decisions) {
@@ -526,13 +731,14 @@ export class WorkplanStore {
       wp.lastActivityAt = now;
 
       let archived = false;
+      const wpKey = WorkplanStore.keyOf(wp);
       if (input.status === "aborted") {
         wp.status = "aborted";
         wp.endedAt = now;
         wp.guidance = "Workplan dihentikan (aborted) oleh agent.";
         this.history = [...this.history.filter((h) => h.id !== wp.id), wp].slice(-this.config.maxHistory);
-        this.active = null;
-        this.clearIdleTimer();
+        this.actives.delete(wpKey);
+        this.clearIdleTimer(wpKey);
         this.cancelFlushTimer();
         await this.writeHistoryLocked();
         await this.writeActiveLocked();
@@ -541,7 +747,7 @@ export class WorkplanStore {
       } else if (input.status === "paused") {
         wp.status = "paused";
         wp.freezeReason = "agent_paused";
-        this.clearIdleTimer();
+        this.clearIdleTimer(wpKey);
         this.cancelFlushTimer();
         await this.writeActiveLocked();
         await this.syncLegacyHandoff(wp);
@@ -552,65 +758,87 @@ export class WorkplanStore {
         }
         this.cancelFlushTimer();
         await this.writeActiveLocked();
-        if (wp.status === "in_progress") this.resetIdleTimer();
+        if (wp.status === "in_progress") this.resetIdleTimer(wpKey);
       }
-      this.emitUpdated();
-      return { workplan: structuredClone(wp), newlyDoneStepIds, archived };
+      this.emitUpdated(input.agent);
+      return { workplan: structuredClone(wp), newlyDoneStepIds, archived, previousAssignee };
     });
   }
 
   async attachMilestone(taskId: string, checkpointId: string, stepIds: string[]): Promise<Workplan | null> {
     return this.serial(async () => {
-      if (!this.active || this.active.id !== taskId) return null;
-      this.active.lastGreenMilestoneId = checkpointId;
+      const wp = this.findByIdLocked(taskId);
+      if (!wp) return null;
+      wp.lastGreenMilestoneId = checkpointId;
       for (const sid of stepIds) {
-        const s = this.active.steps.find((x) => x.id === sid);
+        const s = wp.steps.find((x) => x.id === sid);
         if (s) s.milestoneCheckpointId = checkpointId;
       }
-      this.active.updatedAt = new Date().toISOString();
+      wp.updatedAt = new Date().toISOString();
       this.cancelFlushTimer();
       await this.writeActiveLocked();
-      this.emitUpdated();
-      return structuredClone(this.active);
+      this.emitUpdated(WorkplanStore.keyOf(wp));
+      return structuredClone(wp);
     });
   }
 
-  async resume(input: { taskId?: string; agent?: string } = {}): Promise<{ workplan: Workplan; previousStatus: WorkplanStatus; previousFreezeReason?: FreezeReason }> {
+  async resume(input: { taskId?: string; agent?: string; takeover?: boolean } = {}): Promise<{ workplan: Workplan; previousStatus: WorkplanStatus; previousFreezeReason?: FreezeReason; reassignedFrom?: string }> {
     await this.ensureLoaded();
     return this.serial(async () => {
-      if (!this.active) {
-        throw new ToolError("NOT_FOUND", `Tidak ada workplan aktif untuk project "${this.projectName}".`, { hint: "Gunakan begin_task untuk memulai workplan baru, atau get_handoff untuk melihat riwayat." });
+      let wp = this.resolveLocked(input.taskId, input.agent);
+      if (!wp && input.agent && !input.taskId) {
+        // Agent tanpa workplan sendiri boleh melanjutkan satu-satunya workplan yang sudah berhenti.
+        const resumable = [...this.actives.values()].filter((w) => w.status === "paused" || w.status === "interrupted");
+        if (resumable.length === 1) wp = resumable[0]!;
       }
-      if (input.taskId && input.taskId !== this.active.id) {
+      if (!wp) {
+        throw new ToolError("NOT_FOUND", `Tidak ada workplan aktif untuk agent ini pada project "${this.projectName}".`, { hint: "Gunakan begin_task untuk memulai workplan baru, resume_task dengan task_id workplan yang berhenti, atau get_handoff untuk melihat workplan lain yang dapat dilanjutkan." });
+      }
+      if (input.taskId && input.taskId !== wp.id) {
         throw new ToolError("NOT_FOUND", `task_id '${input.taskId}' tidak cocok dengan workplan aktif project "${this.projectName}" (${this.projectId}).`, { hint: "Pastikan project yang terbuka di DevBridge sesuai, atau panggil resume_task tanpa task_id." });
       }
-      if (this.active.projectId && this.active.projectId !== this.projectId) {
-        throw new ToolError("DENIED_PATH", `workplan berasal dari projectId berbeda (${this.active.projectId} ≠ ${this.projectId}).`);
+      if (wp.projectId && wp.projectId !== this.projectId) {
+        throw new ToolError("DENIED_PATH", `workplan berasal dari projectId berbeda (${wp.projectId} != ${this.projectId}).`);
       }
-      if (input.agent && this.active.assignedAgent && input.agent !== this.active.assignedAgent) {
-        if (isAuthenticatedAgentId(this.active.assignedAgent)) {
-          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${this.active.assignedAgent}, bukan ${input.agent}.`, { assignedAgent: this.active.assignedAgent, hint: "Minta agent pemegang assignment melakukan handoff_workplan terlebih dahulu." });
-        }
-        this.active.assignmentHistory ??= [];
-        this.active.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: this.active.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
-        this.active.assignedAgent = clip(input.agent, 100);
-      }
-      const previousStatus = this.active.status;
-      const previousFreezeReason = this.active.freezeReason;
       const now = new Date().toISOString();
-      if (input.agent && !this.active.assignedAgent) this.active.assignedAgent = clip(input.agent, 100);
-      this.active.status = "in_progress";
-      this.active.freezeReason = undefined;
-      this.active.handoffCount += 1;
-      if (input.agent) this.active.lastAgent = clip(input.agent, 100);
-      this.active.updatedAt = now;
-      this.active.lastActivityAt = now;
-      this.pushTimelineLocked("resume_task", `Dilanjutkan (handoff ke-${this.active.handoffCount}${input.agent ? " oleh " + input.agent : ""})`, true);
+      const previousStatus = wp.status;
+      const previousFreezeReason = wp.freezeReason;
+      const prevAssignee = wp.assignedAgent;
+      let reassignedFrom: string | undefined;
+      if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
+        if (wp.status === "in_progress" && isAuthenticatedAgentId(wp.assignedAgent)) {
+          // Pemilik masih bekerja: takeover wajib lewat persetujuan pemilik (takeover=true dari handler).
+          if (!input.takeover) {
+            throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent} dan masih in_progress, bukan ${input.agent}.`, { assignedAgent: wp.assignedAgent, hint: "Tunggu agent pemegang berhenti, minta handoff_workplan, atau ambil alih via resume_task takeover dengan persetujuan UI pemilik." });
+          }
+          reassignedFrom = wp.assignedAgent;
+          this.reassignLocked(wp, input.agent, "Pengambilalihan assignment dengan persetujuan pemilik (menggantikan handoff agent lama)");
+        } else if (!isAuthenticatedAgentId(wp.assignedAgent)) {
+          reassignedFrom = wp.assignedAgent;
+          this.reassignLocked(wp, input.agent, "Migrasi assignment legacy ke principal autentikasi");
+        } else if (this.isPreviousOwner(wp, input.agent) && !input.takeover) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}, bukan ${input.agent}.`, { assignedAgent: wp.assignedAgent, hint: "Anda baru saja menyerahkan workplan ini; lanjutkan hanya lewat resume_task takeover dengan persetujuan UI pemilik." });
+        } else {
+          // Pemilik sudah berhenti (paused/interrupted): agent lain boleh melanjutkan tanpa approval tambahan.
+          reassignedFrom = wp.assignedAgent;
+          this.reassignLocked(wp, input.agent, input.takeover
+            ? "Pengambilalihan assignment dengan persetujuan pemilik (menggantikan handoff agent lama)"
+            : `Dilanjutkan agent lain setelah workplan berhenti (${previousStatus})`);
+        }
+      }
+      if (input.agent && !wp.assignedAgent) { wp.assignedAgent = clip(input.agent, 100); this.actives.set(WorkplanStore.keyOf(wp), wp); }
+      wp.status = "in_progress";
+      wp.freezeReason = undefined;
+      wp.handoffCount += 1;
+      if (input.agent) wp.lastAgent = clip(input.agent, 100);
+      wp.updatedAt = now;
+      wp.lastActivityAt = now;
+      this.pushTimelineLocked(wp, "resume_task", `Dilanjutkan (handoff ke-${wp.handoffCount}${input.agent ? " oleh " + input.agent : ""})`, true);
       this.cancelFlushTimer();
       await this.writeActiveLocked();
-      this.resetIdleTimer();
-      this.emitUpdated();
-      return { workplan: structuredClone(this.active), previousStatus, previousFreezeReason };
+      this.resetIdleTimer(WorkplanStore.keyOf(wp));
+      this.emitUpdated(input.agent);
+      return { workplan: structuredClone(wp), previousStatus, previousFreezeReason, ...(reassignedFrom ? { reassignedFrom } : {}) };
     });
   }
 
@@ -620,40 +848,56 @@ export class WorkplanStore {
     fromAgent: string;
     toAgent: string;
     note?: string;
+    /** Reassignment oleh/melalui persetujuan pemilik meski caller bukan assignee saat ini. */
+    allowReassign?: boolean;
   }): Promise<Workplan> {
     await this.ensureLoaded();
     return this.serial(async () => {
-      if (!this.active) throw new ToolError("NOT_FOUND", "Tidak ada workplan aktif untuk di-handoff.");
-      if (input.taskId && input.taskId !== this.active.id) {
-        throw new ToolError("NOT_FOUND", "task_id tidak cocok dengan workplan aktif.", { activeTaskId: this.active.id });
+      let wp = this.resolveLocked(input.taskId, input.fromAgent);
+      if (!wp && !input.taskId) wp = this.primaryLocked();
+      if (!wp) throw new ToolError("NOT_FOUND", "Tidak ada workplan aktif untuk di-handoff.");
+      if (input.taskId && input.taskId !== wp.id) {
+        throw new ToolError("NOT_FOUND", "task_id tidak cocok dengan workplan aktif.", { activeTaskId: wp.id });
       }
-      const wp = this.active;
-      if (wp.assignedAgent && wp.assignedAgent !== input.fromAgent && isAuthenticatedAgentId(wp.assignedAgent)) {
-        throw new ToolError("WORKPLAN_ASSIGNED", `Hanya agent ${wp.assignedAgent} yang dapat menyerahkan workplan ini.`, { assignedAgent: wp.assignedAgent });
+      const previousAssignee = wp.assignedAgent || input.fromAgent;
+      const isOverride = !!wp.assignedAgent && wp.assignedAgent !== input.fromAgent;
+      if (isOverride && wp.status === "in_progress" && !input.allowReassign && isAuthenticatedAgentId(wp.assignedAgent!)) {
+        throw new ToolError("WORKPLAN_ASSIGNED", `Hanya agent ${wp.assignedAgent} yang dapat menyerahkan workplan ini.`, { assignedAgent: wp.assignedAgent, hint: "Pemilik dapat menyetujui reassignment lewat persetujuan UI pada handoff_workplan/resume_task tanpa memerlukan kehadiran agent lama." });
       }
       const toAgent = clip(input.toAgent, 100);
-      if (!toAgent || toAgent === input.fromAgent) throw new ToolError("INVALID_ARGUMENT", "Agent tujuan handoff harus berbeda dari agent saat ini.");
+      if (!toAgent || toAgent === previousAssignee) throw new ToolError("INVALID_ARGUMENT", "Agent tujuan handoff harus berbeda dari agent pemegang assignment saat ini.");
+      const oldKey = WorkplanStore.keyOf(wp);
+      const lockedNote = input.note
+        ? (isOverride ? `${input.note} (reassignment disetujui pemilik)` : input.note)
+        : isOverride ? "Reassignment workplan disetujui pemilik" : undefined;
       const now = new Date().toISOString();
       wp.assignmentHistory ??= [];
       wp.assignmentHistory.push({
         at: now,
-        fromAgent: clip(input.fromAgent, 100),
+        fromAgent: clip(previousAssignee, 100),
         toAgent,
-        note: input.note ? clip(input.note, 240) : undefined,
+        ...(lockedNote ? { note: clip(lockedNote, 240) } : {}),
       });
       if (wp.assignmentHistory.length > 50) wp.assignmentHistory.splice(0, wp.assignmentHistory.length - 50);
+      this.actives.delete(oldKey);
       wp.lastAgent = clip(input.fromAgent, 100);
       wp.assignedAgent = toAgent;
+      for (const s of wp.steps) {
+        if (s.status === "in_progress" && s.assignedAgent && s.assignedAgent !== toAgent) s.assignedAgent = toAgent;
+      }
+      this.actives.set(WorkplanStore.keyOf(wp), wp);
       wp.status = "paused";
       wp.freezeReason = "agent_paused";
       wp.nextAction = input.note ? clip(input.note, 300) : wp.nextAction;
       wp.updatedAt = now;
       wp.lastActivityAt = now;
-      this.pushTimelineLocked("handoff_workplan", `Diserahkan dari ${input.fromAgent} ke ${toAgent}`, true);
-      this.clearIdleTimer();
+      this.pushTimelineLocked(wp, "handoff_workplan", isOverride
+        ? `Reassignment (disetujui pemilik, diminta ${input.fromAgent}) dari ${previousAssignee} ke ${toAgent}`
+        : `Diserahkan dari ${input.fromAgent} ke ${toAgent}`, true);
+      this.clearIdleTimer(oldKey);
       this.cancelFlushTimer();
       await this.writeActiveLocked();
-      this.emitUpdated();
+      this.emitUpdated(toAgent);
       return structuredClone(wp);
     });
   }
@@ -667,21 +911,24 @@ export class WorkplanStore {
   }): Promise<Workplan> {
     await this.ensureLoaded();
     return this.serial(async () => {
-      if (!this.active) {
+      let wp = this.resolveLocked(input.taskId, input.agent);
+      if (!wp && !input.taskId && !input.agent) wp = this.primaryLocked();
+      if (!wp) {
         throw new ToolError("NOT_FOUND", "sesi tugas tidak ditemukan (sudah diakhiri atau begin_task belum dipanggil)", { hint: "Panggil begin_task di awal tugas; end_task hanya sekali per sesi." });
       }
-      if (input.taskId && input.taskId !== this.active.id) {
-        throw new ToolError("NOT_FOUND", `sesi tugas '${input.taskId}' tidak ditemukan (sudah diakhiri atau milik project lain)`, { activeTaskId: this.active.id });
-      }
-      const wp = this.active;
-      if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent && isAuthenticatedAgentId(wp.assignedAgent)) {
-        throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Minta handoff_workplan sebelum menyelesaikan workplan ini." });
+      if (input.taskId && input.taskId !== wp.id) {
+        throw new ToolError("NOT_FOUND", `sesi tugas '${input.taskId}' tidak ditemukan (sudah diakhiri atau milik project lain)`, { activeTaskId: wp.id });
       }
       if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
-        wp.assignmentHistory ??= [];
-        wp.assignmentHistory.push({ at: new Date().toISOString(), fromAgent: wp.assignedAgent, toAgent: input.agent, note: "Migrasi assignment legacy ke principal autentikasi" });
-        wp.assignedAgent = clip(input.agent, 100);
+        if (wp.status === "in_progress" && isAuthenticatedAgentId(wp.assignedAgent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Minta handoff_workplan sebelum menyelesaikan workplan ini." });
+        }
+        if (this.isPreviousOwner(wp, input.agent)) {
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Anda baru saja menyerahkan workplan ini; jangan menyelesaikan/mengambilnya kembali tanpa resume_task takeover." });
+        }
+        this.reassignLocked(wp, input.agent, `Diselesaikan agent lain setelah workplan berhenti (${wp.status})`);
       }
+      const wpKey = WorkplanStore.keyOf(wp);
       const now = new Date().toISOString();
       wp.status = "completed";
       wp.endedAt = now;
@@ -690,10 +937,10 @@ export class WorkplanStore {
       wp.freezeReason = undefined;
       wp.guidance = clip(input.guidance, 500);
       if (input.verify) wp.lastVerify = { ...input.verify, at: now };
-      this.pushTimelineLocked("end_task", `Selesai: ${wp.label}`, input.verify ? input.verify.ok : true);
+      this.pushTimelineLocked(wp, "end_task", `Selesai: ${wp.label}`, input.verify ? input.verify.ok : true);
       this.history = [...this.history.filter((h) => h.id !== wp.id), wp].slice(-this.config.maxHistory);
-      this.active = null;
-      this.clearIdleTimer();
+      this.actives.delete(wpKey);
+      this.clearIdleTimer(wpKey);
       this.cancelFlushTimer();
       await this.writeHistoryLocked();
       await this.writeActiveLocked();
@@ -712,31 +959,40 @@ export class WorkplanStore {
         autoVerify: input.autoVerify ?? null,
         guidance: wp.guidance,
       });
-      this.emitUpdated();
+      this.emitUpdated(input.agent);
       return structuredClone(wp);
     });
   }
 
-  async freeze(reason: FreezeReason, extra: { diffStat?: string | null; checkpointId?: string | null } = {}): Promise<Workplan | null> {
-    this.clearIdleTimer();
+  async freeze(reason: FreezeReason, extra: { diffStat?: string | null; checkpointId?: string | null } = {}, agentId?: string): Promise<Workplan | null> {
+    this.clearIdleTimer(agentId);
     this.cancelFlushTimer();
     return this.serial(async () => {
-      if (!this.active) return null;
-      if (this.active.status === "completed" || this.active.status === "aborted") return null;
+      const targets = agentId
+        ? [this.actives.get(agentId)].filter((w): w is Workplan => !!w)
+        : [...this.actives.values()];
+      if (targets.length === 0) return null;
       const now = new Date().toISOString();
       const targetStatus: WorkplanStatus = reason === "idle_timeout" || reason === "server_shutdown" ? "interrupted" : "paused";
-      // Jangan menurunkan status "interrupted" yang sudah tercatat sebelumnya saat shutdown berikutnya.
-      if (!(this.active.status === "interrupted" && reason === "server_shutdown")) {
-        this.active.status = targetStatus;
-        this.active.freezeReason = reason;
+      let first: Workplan | null = null;
+      const frozen: Workplan[] = [];
+      for (const wp of targets) {
+        if (wp.status === "completed" || wp.status === "aborted") continue;
+        if (!(wp.status === "interrupted" && reason === "server_shutdown")) {
+          wp.status = targetStatus;
+          wp.freezeReason = reason;
+        }
+        if (extra.diffStat !== undefined) wp.freezeDiffStat = extra.diffStat ? clip(extra.diffStat, 2000) : null;
+        if (extra.checkpointId) wp.freezeCheckpointId = extra.checkpointId;
+        wp.updatedAt = now;
+        frozen.push(wp);
+        first ??= structuredClone(wp);
       }
-      if (extra.diffStat !== undefined) this.active.freezeDiffStat = extra.diffStat ? clip(extra.diffStat, 2000) : null;
-      if (extra.checkpointId) this.active.freezeCheckpointId = extra.checkpointId;
-      this.active.updatedAt = now;
+      if (frozen.length === 0) return null;
       await this.writeActiveLocked();
-      await this.syncLegacyHandoff(this.active);
-      this.emitUpdated();
-      return structuredClone(this.active);
+      for (const wp of frozen) await this.syncLegacyHandoff(wp);
+      this.emitUpdated(agentId);
+      return first;
     });
   }
 
@@ -748,75 +1004,80 @@ export class WorkplanStore {
 
   // ---- Auto-capture server-side (nol usaha dari model) ----
 
-  private pushTimelineLocked(tool: string, summary: string, ok: boolean) {
-    if (!this.active) return;
-    this.active.recentTimeline.push({ at: new Date().toISOString(), tool, summary: clip(summary, MAX_SUMMARY_CHARS), ok });
-    if (this.active.recentTimeline.length > MAX_TIMELINE) {
-      this.active.recentTimeline.splice(0, this.active.recentTimeline.length - MAX_TIMELINE);
+  private pushTimelineLocked(wp: Workplan, tool: string, summary: string, ok: boolean) {
+    wp.recentTimeline.push({ at: new Date().toISOString(), tool, summary: clip(summary, MAX_SUMMARY_CHARS), ok });
+    if (wp.recentTimeline.length > MAX_TIMELINE) {
+      wp.recentTimeline.splice(0, wp.recentTimeline.length - MAX_TIMELINE);
     }
   }
 
+  private targetForRecord(agentId?: string): Workplan | null {
+    return agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+  }
+
   recordTool(tool: string, summary: string, ok: boolean, addToTimeline = true, agentId?: string) {
-    if (!this.active) return;
-    if (this.active.status !== "in_progress") return;
-    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
+    const wp = this.targetForRecord(agentId);
+    if (!wp || wp.status !== "in_progress") return;
     const now = new Date().toISOString();
-    this.active.lastActivityAt = now;
-    this.active.updatedAt = now;
-    if (addToTimeline) this.pushTimelineLocked(tool, summary, ok);
-    this.resetIdleTimer();
+    wp.lastActivityAt = now;
+    wp.updatedAt = now;
+    if (addToTimeline) this.pushTimelineLocked(wp, tool, summary, ok);
+    this.resetIdleTimer(WorkplanStore.keyOf(wp));
     this.scheduleFlush();
   }
 
   recordFileChanged(relPosix: string, agentId?: string) {
-    if (!this.active || !relPosix) return;
-    if (this.active.status !== "in_progress") return;
-    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
-    if (!this.active.touchedFiles.includes(relPosix)) this.active.touchedFiles.push(relPosix);
-    const activeStep = this.active.steps.find((s) => s.status === "in_progress");
+    const wp = this.targetForRecord(agentId);
+    if (!wp || !relPosix || wp.status !== "in_progress") return;
+    if (!wp.touchedFiles.includes(relPosix)) wp.touchedFiles.push(relPosix);
+    const activeStep = wp.steps.find((s) => s.status === "in_progress");
     if (activeStep && !activeStep.touchedFiles.includes(relPosix)) {
       activeStep.touchedFiles.push(relPosix);
       activeStep.updatedAt = new Date().toISOString();
     }
-    this.active.updatedAt = new Date().toISOString();
+    wp.updatedAt = new Date().toISOString();
     this.scheduleFlush();
   }
 
   recordCommand(cmd: string, exitCode: number | null, status: string, agentId?: string) {
-    if (!this.active) return;
-    if (this.active.status !== "in_progress") return;
-    if (agentId && this.active.assignedAgent && agentId !== this.active.assignedAgent) return;
+    const wp = this.targetForRecord(agentId);
+    if (!wp || wp.status !== "in_progress") return;
     const now = new Date().toISOString();
-    this.active.lastCommand = { cmd: clip(cmd, 200), exitCode, status, at: now };
-    this.active.updatedAt = now;
+    wp.lastCommand = { cmd: clip(cmd, 200), exitCode, status, at: now };
+    wp.updatedAt = now;
     this.scheduleFlush();
   }
 
-  recordVerify(level: string, ok: boolean, summary: string, diagnostics?: { file: string; line: number; message: string }[]) {
-    if (!this.active) return;
-    if (this.active.status !== "in_progress" && this.active.status !== "paused" && this.active.status !== "interrupted") return;
+  recordVerify(level: string, ok: boolean, summary: string, diagnostics?: { file: string; line: number; message: string }[], agentId?: string) {
+    const wp = this.targetForRecord(agentId);
+    if (!wp || (wp.status !== "in_progress" && wp.status !== "paused" && wp.status !== "interrupted")) return;
     const now = new Date().toISOString();
-    this.active.lastVerify = { level, ok, at: now, summary: clip(summary, 300) };
+    wp.lastVerify = { level, ok, at: now, summary: clip(summary, 300) };
     if (diagnostics) {
-      this.active.lastDiagnostics = diagnostics.slice(0, MAX_DIAGNOSTICS).map((d) => ({
+      wp.lastDiagnostics = diagnostics.slice(0, MAX_DIAGNOSTICS).map((d) => ({
         file: d.file,
         line: d.line,
         message: clip(d.message, 200),
       }));
     }
-    this.active.updatedAt = now;
+    wp.updatedAt = now;
     this.scheduleFlush();
   }
 
   // ---- Formatter untuk MCP ----
 
-  formatBanner(): string | null {
-    const wp = this.active;
-    if (!wp) return null;
-    const c = stepCounts(wp.steps);
-    const prog = c.total ? `${c.done}/${c.total} step selesai` : `${wp.touchedFiles.length} file tersentuh`;
-    const verifyTxt = wp.lastVerify ? `verify=${wp.lastVerify.ok ? "ok" : "failed"}` : "verify=belum";
-    return `⚠️ WORKPLAN AKTIF PROJECT INI (${this.projectName}): "${wp.label}" [status=${wp.status}, ${prog}, terakhir aktif ${relativeAge(wp.lastActivityAt)}, ${verifyTxt}]. Panggil resume_task sebelum memulai pekerjaan baru.`;
+  formatBanner(agentId?: string): string | null {
+    const own = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+    if (own) {
+      const c = stepCounts(own.steps);
+      const prog = c.total ? `${c.done}/${c.total} step selesai` : `${own.touchedFiles.length} file tersentuh`;
+      const verifyTxt = own.lastVerify ? `verify=${own.lastVerify.ok ? "ok" : "failed"}` : "verify=belum";
+      return `⚠️ WORKPLAN AKTIF PROJECT INI (${this.projectName}): "${own.label}" [status=${own.status}, ${prog}, terakhir aktif ${relativeAge(own.lastActivityAt)}, ${verifyTxt}]. Panggil resume_task sebelum memulai pekerjaan baru.`;
+    }
+    const others = [...this.actives.values()];
+    if (others.length === 0) return null;
+    const lines = others.map((w) => `- "${w.label}" [status=${w.status}, agent=${w.assignedAgent ?? w.createdByAgent ?? "legacy"}] task_id=${w.id}`);
+    return `WORKPLAN LAIN TERSEDIA UNTUK DILANJUTKAN (${this.projectName}):\n${lines.join("\n")}\nWorkplan yang paused/interrupted dapat dilanjutkan dengan resume_task task_id yang sesuai; yang in_progress butuh handoff/takeover.`;
   }
 
   formatHandoffPacket(wp: Workplan, previousStatus: WorkplanStatus, previousFreezeReason: FreezeReason | undefined, live: WorkplanLiveFacts): string {
@@ -871,20 +1132,29 @@ export class WorkplanStore {
     return text;
   }
 
-  formatSummary(): string {
+  formatSummary(agentId?: string): string {
     const lines: string[] = [];
-    if (this.active) {
-      const c = stepCounts(this.active.steps);
-      lines.push(`# Workplan AKTIF (${this.projectName}): ${this.active.label}`);
-      lines.push(`task_id: ${this.active.id} | status: ${this.active.status}${this.active.freezeReason ? ` (${this.active.freezeReason})` : ""} | progres: ${c.done}/${c.total}`);
-      lines.push(`Dibuat oleh: ${this.active.createdByAgent ?? "legacy/unknown"} | Ditugaskan ke: ${this.active.assignedAgent ?? "belum ditentukan"}`);
-      lines.push(`File tersentuh (${this.active.touchedFiles.length}): ${this.active.touchedFiles.join(", ") || "(tidak ada)"}`);
-      if (this.active.nextAction) lines.push(`Aksi berikutnya: ${this.active.nextAction}`);
+    const own = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
+    if (own) {
+      const c = stepCounts(own.steps);
+      lines.push(`# Workplan AKTIF (${this.projectName}): ${own.label}`);
+      lines.push(`task_id: ${own.id} | status: ${own.status}${own.freezeReason ? ` (${own.freezeReason})` : ""} | progres: ${c.done}/${c.total}`);
+      lines.push(`Dibuat oleh: ${own.createdByAgent ?? "legacy/unknown"} | Ditugaskan ke: ${own.assignedAgent ?? "belum ditentukan"}`);
+      lines.push(`File tersentuh (${own.touchedFiles.length}): ${own.touchedFiles.join(", ") || "(tidak ada)"}`);
+      if (own.nextAction) lines.push(`Aksi berikutnya: ${own.nextAction}`);
       lines.push("Panggil resume_task untuk melanjutkan workplan aktif ini.");
+    }
+    const others = [...this.actives.values()].filter((w) => !own || w.id !== own.id);
+    if (others.length) {
+      lines.push(`${lines.length ? "\n" : ""}# Workplan agent lain yang dapat dilanjutkan (${this.projectName})`);
+      for (const w of others) {
+        lines.push(`- "${w.label}" [status=${w.status}, agent=${w.assignedAgent ?? w.createdByAgent ?? "legacy"}] task_id=${w.id}${w.nextAction ? ` | berikutnya: ${w.nextAction}` : ""}`);
+      }
+      lines.push("Workplan paused/interrupted dapat dilanjutkan dengan resume_task task_id yang sesuai; yang in_progress butuh handoff/takeover pemilik.");
     }
     if (this.history.length) {
       const last = this.history[this.history.length - 1]!;
-      lines.push(`${this.active ? "\n" : ""}# Handoff selesai terakhir (${this.projectName}): ${last.label}`);
+      lines.push(`${lines.length ? "\n" : ""}# Handoff selesai terakhir (${this.projectName}): ${last.label}`);
       lines.push(`Selesai: ${last.endedAt ?? last.updatedAt} · status: ${last.status} · checkpoint: ${last.baselineCheckpointId ?? last.lastGreenMilestoneId ?? "(repo git)"} · HEAD: ${last.gitHeadAtStart ?? "-"}`);
       lines.push(`File tersentuh (${last.touchedFiles.length}): ${last.touchedFiles.join(", ") || "(tidak ada)"}`);
       if (last.lastVerify) lines.push(`Verify ${last.lastVerify.level}: ${last.lastVerify.ok ? "HIJAU" : "BELUM HIJAU"} — ${last.lastVerify.summary}`);

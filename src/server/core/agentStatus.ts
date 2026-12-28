@@ -1,63 +1,104 @@
 import type { AgentStatusSnapshot, EventBus } from "../util/eventBus.js";
 
+interface AgentStatusState {
+  context: AgentStatusSnapshot["context"];
+  activity: AgentStatusSnapshot["activity"];
+  history: AgentStatusSnapshot["history"];
+  updatedAt: string | null;
+}
+
+const LEGACY_KEY = "static:shared";
+
+function emptyState(): AgentStatusState {
+  return { context: null, activity: null, history: [], updatedAt: null };
+}
+
 /**
- * Status agent yang "hidup" untuk panel Tasks UI:
- * - context: label eksplisit agent ("Membuat fitur A", "Merender intro") yang
- *   TETAP tampil selama agent bekerja — di-set lewat tool set_agent_status.
- * - activity: aktivitas terakhir yang diturunkan OTOMATIS server dari setiap
- *   tool call ("Mengedit src/a.ts", "Menjalankan tugas typecheck", …).
- * - history: 50 entri terakhir untuk feed panel Tasks (bukan hanya activity log).
+ * Status "hidup" TERISOLASI per agent: context, activity terakhir, dan history
+ * masing-masing agent disimpan terpisah. Snapshot tanpa agentId tetap
+ * mengembalikan agent yang paling baru beraktivitas (perilaku lama untuk UI).
  */
 export class AgentStatusService {
-  private context: AgentStatusSnapshot["context"] = null;
-  private activity: AgentStatusSnapshot["activity"] = null;
-  private history: AgentStatusSnapshot["history"] = [];
-  private updatedAt: string | null = null;
+  private states = new Map<string, AgentStatusState>();
 
   constructor(private bus: EventBus) {}
 
-  snapshot(): AgentStatusSnapshot {
+  private stateFor(agentId?: string): AgentStatusState {
+    const key = agentId && agentId.trim() ? agentId : LEGACY_KEY;
+    let s = this.states.get(key);
+    if (!s) {
+      s = emptyState();
+      this.states.set(key, s);
+    }
+    return s;
+  }
+
+  private clone(s: AgentStatusState): AgentStatusSnapshot {
     return {
-      context: this.context,
-      activity: this.activity,
-      history: [...this.history],
-      updatedAt: this.updatedAt,
+      context: s.context ? { ...s.context } : null,
+      activity: s.activity ? { ...s.activity } : null,
+      history: s.history.map((h) => ({ ...h })),
+      updatedAt: s.updatedAt,
     };
   }
 
-  private push(label: string, kind: "context" | "activity", source: string) {
+  /** Snapshot satu agent; tanpa agentId = yang paling baru aktif (legacy). */
+  snapshot(agentId?: string): AgentStatusSnapshot {
+    if (agentId) return this.clone(this.stateFor(agentId));
+    let latest: AgentStatusState | null = null;
+    for (const s of this.states.values()) {
+      if (!latest || (s.updatedAt ?? "") > (latest.updatedAt ?? "")) latest = s;
+    }
+    return this.clone(latest ?? emptyState());
+  }
+
+  snapshotFor(agentId: string): AgentStatusSnapshot {
+    return this.snapshot(agentId);
+  }
+
+  snapshotsAll(): Record<string, AgentStatusSnapshot> {
+    const out: Record<string, AgentStatusSnapshot> = {};
+    for (const [k, s] of this.states) out[k] = this.clone(s);
+    return out;
+  }
+
+  private push(agentId: string, label: string, kind: "context" | "activity", source: string) {
+    const s = this.stateFor(agentId);
     const at = new Date().toISOString();
-    this.updatedAt = at;
-    const last = this.history[this.history.length - 1];
-    // Deduplikasi baris berurutan yang sama (mis. watcher meniru edit agent).
+    s.updatedAt = at;
+    const last = s.history[s.history.length - 1];
     if (!(last && last.label === label && Date.now() - Date.parse(last.at) < 2000)) {
-      this.history.push({ at, label, kind, source });
-      if (this.history.length > 50) this.history.splice(0, this.history.length - 50);
+      s.history.push({ at, label, kind, source });
+      if (s.history.length > 50) s.history.splice(0, s.history.length - 50);
     }
-    this.bus.emitEvent({ type: "agent.status", status: this.snapshot() });
+    this.bus.emitEvent({ type: "agent.status", status: this.clone(s), agentId });
   }
 
-  /** Konteks eksplisit dari agent (tool set_agent_status). label kosong = bersihkan konteks. */
-  setContext(label: string, phase: string, source: string) {
+  /** Konteks eksplisit dari agent (tool set_agent_status). label kosong = bersihkan konteks agent itu. */
+  setContext(label: string, phase: string, source: string, agentId?: string) {
+    const key = agentId && agentId.trim() ? agentId : LEGACY_KEY;
+    const s = this.stateFor(key);
     if (!label.trim()) {
-      this.context = null;
-      this.push(`Konteks selesai`, "activity", source);
-      return this.snapshot();
+      s.context = null;
+      this.push(key, "Konteks selesai", "activity", source);
+      return this.clone(s);
     }
-    this.context = { label: label.trim(), phase: phase || "working", source, at: new Date().toISOString() };
-    this.push(`${phaseLabel(phase)}: ${label.trim()}`, "context", source);
-    return this.snapshot();
+    s.context = { label: label.trim(), phase: phase || "working", source, at: new Date().toISOString() };
+    this.push(key, `${phaseLabel(phase)}: ${label.trim()}`, "context", source);
+    return this.clone(s);
   }
 
-  setActivity(label: string, tool: string | undefined, source: string, opts: { history?: boolean } = {}) {
-    this.activity = { label, tool, source, at: new Date().toISOString() };
+  setActivity(label: string, tool: string | undefined, source: string, opts: { history?: boolean; agentId?: string } = {}) {
+    const key = opts.agentId && opts.agentId.trim() ? opts.agentId : LEGACY_KEY;
+    const s = this.stateFor(key);
+    s.activity = { label, tool, source, at: new Date().toISOString() };
     if (opts.history === false) {
-      this.updatedAt = this.activity.at;
-      this.bus.emitEvent({ type: "agent.status", status: this.snapshot() });
+      s.updatedAt = s.activity.at;
+      this.bus.emitEvent({ type: "agent.status", status: this.clone(s), agentId: key });
     } else {
-      this.push(label, "activity", source);
+      this.push(key, label, "activity", source);
     }
-    return this.snapshot();
+    return this.clone(s);
   }
 }
 

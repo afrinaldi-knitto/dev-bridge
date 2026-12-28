@@ -7,6 +7,7 @@ import { AgentStatusService } from "../src/server/core/agentStatus.js";
 import { deriveActivityLabel } from "../src/server/mcp/buildServer.js";
 import { EventBus } from "../src/server/util/eventBus.js";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
+import { policyForExecutionMode } from "../src/server/core/policy.js";
 
 describe("deriveActivityLabel (server yang melapor, bukan agent)", () => {
   it("memetakan tool call ke label manusiawi berbahasa Indonesia", () => {
@@ -83,6 +84,10 @@ beforeAll(async () => {
   await mkdir(workRoot, { recursive: true });
   await cp(fixtureSrc, workRoot, { recursive: true });
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
+  started.ctx.config.mcpToolMode = "full";
+  started.ctx.executionMode = "autonomous-safe";
+  started.ctx.config.securityProfile = "safe";
+  started.ctx.policy.setModePolicy(policyForExecutionMode("autonomous-safe"));
   base = `http://127.0.0.1:${started.port}`;
   token = started.ctx.token;
 });

@@ -6,6 +6,10 @@ import type { EventBus } from "../util/eventBus.js";
 export interface ActivityEntry {
   ts: string;
   source: "mcp" | "ui" | "system";
+  /** Principal agent pemilik aktivitas (isolasi per agent); system/ui boleh kosong. */
+  agentId?: string;
+  agentLabel?: string;
+  projectId?: string;
   tool: string;
   argsSummary: string;
   ok: boolean;
@@ -82,7 +86,9 @@ export class ActivityLog {
     return entry;
   }
 
-  list(limit = 100): ActivityEntry[] {
-    return this.entries.slice(-Math.max(1, Math.min(limit, MAX)));
+  list(limit = 100, opts: { agentId?: string } = {}): ActivityEntry[] {
+    const cap = Math.max(1, Math.min(limit, MAX));
+    const all = opts.agentId ? this.entries.filter((e) => e.agentId === opts.agentId) : this.entries;
+    return all.slice(-cap).map((e) => ({ ...e }));
   }
 }
