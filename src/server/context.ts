@@ -4,31 +4,35 @@ import { CheckpointStore } from "./core/checkpoint.js";
 import { FileService } from "./core/fileService.js";
 import { AgentRegistry } from "./core/agentRegistry.js";
 import { FileLockStore } from "./core/fileLocks.js";
-import { PolicyEngine } from "./core/policy.js";
+import { PolicyEngine, policyForExecutionMode, securityProfileForMode } from "./core/policy.js";
 import { TaskRunner } from "./core/taskRunner.js";
 import { EventBus } from "./util/eventBus.js";
 import { TunnelManager } from "./tunnel/tunnelManager.js";
 import type { FSWatcher } from "chokidar";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { ProjectConfigSchema, TaskDefSchema, type TaskDef } from "./config/schema.js";
+import { ProjectConfigSchema, TaskDefSchema, type ExecutionModeValue, type TaskDef } from "./config/schema.js";
 import { ToolError } from "./core/pathGuard.js";
 import { atomicWrite } from "./core/atomicWrite.js";
 import path from "node:path";
 import { loadProjectConfig } from "./config/loadConfig.js";
 import { defaultTasks } from "./core/projectInfo.js";
 import { OAuthService, loadOrCreateOAuthSecretSync } from "./auth/oauth.js";
-import { loadTrustedPolicy, persistTrustedPolicy } from "./auth/token.js";
+import { globalConfigDir, loadExecutionSettings, persistApprovedTool, persistExecutionMode, persistTrustedPolicy, revokePersistedApprovedTools } from "./auth/token.js";
 import { AgentStatusService } from "./core/agentStatus.js";
 import { ChangeService } from "./core/changes.js";
 import { VaultStore } from "./core/vault.js";
 import { refreshFreshPath } from "./core/commandEnv.js";
 import { runVerifyLevel } from "./core/verify.js";
 import { projectIdOf, WorkplanStore, type FreezeReason, type Workplan } from "./core/workplan.js";
+import { AiMetricsStore } from "./core/analytics.js";
 import { gitDiffStat } from "./core/projectInfo.js";
 import { startWatcher } from "./core/watcher.js";
 import { McpRegistryStore } from "./core/mcpRegistry.js";
 import { McpBridgeManager } from "./core/mcpBridge.js";
 import type { McpServerDef } from "./config/schema.js";
+import { UpdateManager } from "./core/updateManager.js";
+import type { ProjectHost } from "./core/projectHost.js";
+import { TsProjectService } from "./core/tsIntelligence.js";
 
 /** Status auto-verify server-side pasca-edit (dijadwalkan dari event file.changed agent/ui). */
 export interface AutoVerifyState {
@@ -59,6 +63,8 @@ export interface ContextSharedServices {
   oauth?: OAuthService;
   vault?: VaultStore;
   mcpRegistry?: McpRegistryStore;
+  agents?: AgentRegistry;
+  host?: ProjectHost;
 }
 
 export interface Ctx {
@@ -66,6 +72,8 @@ export interface Ctx {
   projectId: string;
   projectName: string;
   config: ProjectConfig;
+  executionMode: ExecutionModeValue;
+  executionWarning?: string;
   token: string;
   port: number;
   bus: EventBus;
@@ -81,10 +89,20 @@ export interface Ctx {
   fileLocks: FileLockStore;
   changes: ChangeService;
   workplans: WorkplanStore;
+  analytics: AiMetricsStore;
   vault: VaultStore;
   mcpRegistry: McpRegistryStore;
   mcpBridge: McpBridgeManager;
+  tsService: TsProjectService;
   autoVerify: AutoVerifyState;
+  /** In-flight MCP JSON-RPC requests (untuk gate update). */
+  mcpInflight: { count: number };
+  /** In-flight HTTP API/MCP requests non-SSE (untuk gate update). */
+  httpInflight: { count: number };
+  /** Local Build & Apply manager (null bila belum diinisialisasi). */
+  update: UpdateManager | null;
+  /** Host multi-project (di-set ProjectHost.registerRuntime); null pada context standalone lama. */
+  host: ProjectHost | null;
   watcher?: FSWatcher;
   /** Stamp (mtime:ukuran) terakhir devbridge.config.json yang sudah dimuat — untuk live-reload task. */
   configStamp?: string;
@@ -94,7 +112,7 @@ export interface Ctx {
   /** Lepas subscription/timer yang hanya dimiliki context project ini. */
   dispose: () => void;
   /** Bekukan workplan aktif beserta diffStat & checkpoint delta freeze. */
-  freezeWorkplan: (reason: FreezeReason) => Promise<Workplan | null>;
+  freezeWorkplan: (reason: FreezeReason, agentId?: string) => Promise<Workplan | null>;
   /** Dipanggil endpoint shutdown UI. Default: close() saja; CLI menimpanya dengan close()+exit. */
   onShutdownRequest?: () => void;
 }
@@ -120,7 +138,8 @@ async function applyProjectConfig(ctx: Ctx, opts: { reloadSecurity?: boolean } =
   ctx.config.denylist = cfg.denylist;
   ctx.workplans.applyConfig(cfg.workplan);
   if (opts.reloadSecurity) {
-    ctx.config.securityProfile = cfg.securityProfile ?? "safe";
+    // Legacy project securityProfile is no longer authoritative; owner mode is central.
+    ctx.config.securityProfile = securityProfileForMode(ctx.executionMode);
     ctx.config.oauthEnabled = cfg.oauthEnabled ?? true;
     ctx.config.mcpServers = cfg.mcpServers ?? {};
     ctx.policy.replaceAll(cfg.policy ?? {});
@@ -252,6 +271,16 @@ export async function unregisterTask(ctx: Ctx, name: string): Promise<{ name: st
   return { name, removed: had, tasks: Object.keys(ctx.config.tasks) };
 }
 
+/** Simpan mode eksekusi per-project di pusat konfigurasi owner-level. */
+export async function updateExecutionMode(ctx: Ctx, mode: ExecutionModeValue): Promise<ExecutionModeValue> {
+  await persistExecutionMode(ctx.projectId, mode);
+  ctx.executionMode = mode;
+  ctx.executionWarning = undefined;
+  ctx.config.securityProfile = securityProfileForMode(mode);
+  ctx.policy.setModePolicy(policyForExecutionMode(mode));
+  return mode;
+}
+
 /** Simpan policy pemilik di trusted global config agar tidak dapat dilonggarkan oleh project config. */
 export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "ask" | "deny"): Promise<Record<string, string>> {
   // Owner policy lives in ~/.devbridge/config.json, outside the project tree.
@@ -259,6 +288,47 @@ export async function persistPolicy(ctx: Ctx, tool: string, value: "allow" | "as
   await persistTrustedPolicy(tool, value);
   ctx.policy.setTrusted(tool, value);
   return ctx.policy.all();
+}
+
+/** Putuskan permintaan approval pending; bila disetujui dan remember=true, simpan izin tool per-project secara persisten. */
+export async function decidePendingApproval(
+  ctx: Ctx,
+  id: string,
+  approve: boolean,
+): Promise<{ decided: boolean; rememberedTool?: string; approvedTools: string[] }> {
+  const target = ctx.policy.listPending().find((item) => item.id === id);
+  const decided = ctx.policy.decide(id, approve);
+  let rememberedTool: string | undefined;
+  if (decided && approve && target && target.remember) {
+    rememberedTool = target.tool;
+    await persistApprovedTool(ctx.projectId, target.tool);
+    ctx.activity.record({
+      source: "ui",
+      tool: "approval.remembered",
+      argsSummary: target.tool,
+      ok: true,
+      durationMs: 0,
+    });
+  }
+  return { decided, ...(rememberedTool ? { rememberedTool } : {}), approvedTools: ctx.policy.listApprovedTools() };
+}
+
+/** Cabut satu tool (atau semua tool bila tool kosong) dari daftar izin otomatis project ini. */
+export async function revokeApprovedToolsForProject(ctx: Ctx, tool?: string): Promise<string[]> {
+  if (tool !== undefined) {
+    ctx.policy.revokeApprovedTool(tool);
+  } else {
+    ctx.policy.clearApprovedTools();
+  }
+  await revokePersistedApprovedTools(ctx.projectId, tool);
+  ctx.activity.record({
+    source: "ui",
+    tool: "approval.revoked",
+    argsSummary: tool ?? "(semua tool)",
+    ok: true,
+    durationMs: 0,
+  });
+  return ctx.policy.listApprovedTools();
 }
 
 /** Sinkronkan McpBridgeManager dengan definisi global + project + trust store terbaru. */
@@ -296,17 +366,32 @@ export function createContext(opts: {
   mcpGlobalFile?: string;
   mcpTrustFile?: string;
   vaultFile?: string;
+  agentsFile?: string;
   shared?: ContextSharedServices;
 }): Ctx {
   const projectId = projectIdOf(opts.root);
   const projectName = opts.projectName || path.basename(opts.root);
+  const executionSettings = loadExecutionSettings(projectId);
+  const legacySecurityProfile = opts.config.securityProfile;
+  opts.config.securityProfile = securityProfileForMode(executionSettings.mode);
   const bus = opts.shared?.bus ?? new EventBus();
   const checkpoints = new CheckpointStore(opts.root, opts.config.limits.maxBackupTotalBytes);
-  const policy = new PolicyEngine({ ...(opts.config.policy ?? {}) }, bus, loadTrustedPolicy());
+  const policy = new PolicyEngine(
+    { ...(opts.config.policy ?? {}) },
+    bus,
+    executionSettings.policyOverrides,
+    policyForExecutionMode(executionSettings.mode),
+    executionSettings.approvedTools,
+  );
   const activity = new ActivityLog(opts.root, bus);
+  const analytics = new AiMetricsStore(opts.root, projectId, projectName);
   const workplans = new WorkplanStore(opts.root, bus, { projectName, config: opts.config.workplan });
-  const agents = new AgentRegistry(opts.root, bus);
+  const agents = opts.shared?.agents ?? new AgentRegistry(opts.agentsFile ?? path.join(globalConfigDir(), "agents.json"), bus);
   policy.setPrincipalProvider(() => agents.current().id);
+  policy.setRequesterProvider(() => {
+    const a = agents.current();
+    return { id: a.id, label: (a as any).alias || a.label || a.id, projectId, projectName };
+  });
   const fileLocks = new FileLockStore(opts.root);
   const files = new FileService(opts.root, {
     limits: opts.config.limits,
@@ -331,6 +416,10 @@ export function createContext(opts: {
   tasks.setExecutionGuard(() => {
     if (policy.killSwitch) throw new ToolError("APPROVAL_DENIED", "Kill switch aktif: proses baru tidak boleh di-spawn.");
   });
+  tasks.setOwnerProvider(() => {
+    const a = agents.current();
+    return { id: a.id, label: (a as any).alias || a.label || a.id, projectId };
+  });
   const tunnel = opts.shared?.tunnel ?? new TunnelManager(bus);
   const oauth = opts.shared?.oauth ?? new OAuthService({
     enabled: (opts.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1",
@@ -338,19 +427,21 @@ export function createContext(opts: {
   });
   const agentStatus = new AgentStatusService(bus);
   const changes = new ChangeService(opts.root, opts.config.denylist ?? []);
+  const tsService = new TsProjectService(opts.root);
 
-  const freezeWorkplan = async (reason: FreezeReason): Promise<Workplan | null> => {
-    const cur = workplans.getActive();
-    if (!cur || cur.status === "completed" || cur.status === "aborted") return null;
+  const freezeWorkplan = async (reason: FreezeReason, agentId?: string): Promise<Workplan | null> => {
+    const targets = workplans.activesList(agentId).filter((w) => w.status !== "completed" && w.status !== "aborted");
+    if (targets.length === 0) return null;
     let diffStat: string | null = null;
     try { diffStat = await gitDiffStat(opts.root); } catch { diffStat = null; }
     let freezeCheckpointId: string | null = null;
-    if (cur.touchedFiles.length > 0) {
+    const touched = [...new Set(targets.flatMap((w) => w.touchedFiles))];
+    if (touched.length > 0) {
       try {
-        const snap = await checkpoints.backupFileList(cur.touchedFiles, {
-          taskId: cur.id,
+        const snap = await checkpoints.backupFileList(touched, {
+          taskId: targets[0]!.id,
           kind: "freeze",
-          label: `Freeze (${reason}): ${cur.label}`,
+          label: `Freeze (${reason}): ${targets.map((w) => w.label).join(", ").slice(0, 80)}`,
         });
         if (snap.files > 0) {
           freezeCheckpointId = snap.id;
@@ -358,17 +449,24 @@ export function createContext(opts: {
         }
       } catch { /* best-effort */ }
     }
-    return workplans.freeze(reason, { diffStat, checkpointId: freezeCheckpointId });
+    let first: Workplan | null = null;
+    for (const target of targets) {
+      const frozen = await workplans.freeze(reason, { diffStat, checkpointId: freezeCheckpointId ?? undefined }, target.assignedAgent || agentId);
+      first ??= frozen;
+    }
+    return first;
   };
-  workplans.setOnIdleFreeze(() => { void freezeWorkplan("idle_timeout").catch(() => {}); });
+  workplans.setOnIdleFreeze((agentId) => { void freezeWorkplan("idle_timeout", agentId).catch(() => {}); });
 
   // Auto-verify server-side: setelah batch edit agent/UI, verify quick dijadwalkan
   // otomatis (debounce) — "tidak broken" tidak lagi bergantung ingatan model.
   let avTimer: ReturnType<typeof setTimeout> | null = null;
   let avRunning: Promise<void> | null = null;
   let avPendingAgain = false;
+  let avAgentId: string | undefined;
   function scheduleAutoVerify() {
     if (opts.config.autoVerify === false) return;
+    avAgentId = agents.current().id;
     if (avRunning) { avPendingAgain = true; autoVerify.status = "pending"; return; }
     if (avTimer) clearTimeout(avTimer);
     autoVerify.status = "pending";
@@ -381,7 +479,7 @@ export function createContext(opts: {
       autoVerify.status = "running";
       const t0 = Date.now();
       try {
-        const r = await runVerifyLevel({ tasks, config: opts.config, securityEpoch: () => policy.epoch, assertSecurityEpoch: (epoch) => policy.assertEpoch(epoch) }, "quick", 80_000, { mode: "auto" });
+        const r = await runVerifyLevel({ tasks, config: opts.config, tsDiagnostics: () => tsService.getDiagnostics(), securityEpoch: () => policy.epoch, assertSecurityEpoch: (epoch) => policy.assertEpoch(epoch) }, "quick", 80_000, { mode: "auto" });
         autoVerify.status = r.configured ? (r.ok ? "ok" : "failed") : "idle";
         autoVerify.ok = r.configured ? r.ok : null;
         autoVerify.configured = r.configured;
@@ -389,8 +487,9 @@ export function createContext(opts: {
         autoVerify.note = r.note;
         if (r.configured) {
           const summary = r.steps.map((s) => `${s.label}:${s.status}`).join(",");
-          workplans.recordVerify("quick (auto)", r.ok, summary);
-          activity.record({ source: "system", tool: "verify.auto", argsSummary: `quick ok=${r.ok} steps=${summary}`.slice(0, 200), ok: r.ok, durationMs: Date.now() - t0 });
+          workplans.recordVerify("quick (auto)", r.ok, summary, undefined, avAgentId);
+          activity.record({ source: "system", tool: "verify.auto", argsSummary: `quick ok=${r.ok} steps=${summary}`.slice(0, 200), ok: r.ok, durationMs: Date.now() - t0, ...(avAgentId ? { agentId: avAgentId } : {}) });
+          analytics.record({ kind: "verify", tool: "verify.auto", verifyLevel: "auto", ok: r.ok, durationMs: Date.now() - t0, detail: summary, ...(avAgentId ? { agentId: avAgentId } : {}) });
         }
       } catch (e) {
         autoVerify.status = "failed";
@@ -416,13 +515,43 @@ export function createContext(opts: {
     },
   };
 
-  // Hubungkan perubahan eksternal ke lease: file yang sedang dikunci menjadi conflicted,
-  // sehingga owner pun harus meninjau perubahan sebelum menulis ulang.
+  // Hubungkan perubahan eksternal ke lease + rekam event approval/killswitch ke analytics project ini.
+  const pendingApprovalMeta = new Map<string, { tool: string; agentId?: string; agentLabel?: string; detail?: string }>();
   const unsubscribeContext = bus.subscribe((e) => {
+    if (e.type === "approval.requested") {
+      if (!e.projectId || e.projectId === projectId) {
+        pendingApprovalMeta.set(e.id, { tool: e.tool, agentId: e.requesterPrincipal, agentLabel: e.requesterLabel, detail: e.detail });
+      }
+      return;
+    }
+    if (e.type === "approval.resolved") {
+      const meta = pendingApprovalMeta.get(e.id);
+      if (meta) {
+        pendingApprovalMeta.delete(e.id);
+        analytics.record({
+          kind: "approval",
+          tool: meta.tool,
+          agentId: meta.agentId,
+          agentLabel: meta.agentLabel,
+          decision: e.decision,
+          ok: e.decision === "approve" || e.decision === "approved",
+          detail: meta.detail,
+        });
+      }
+      return;
+    }
+    if (e.type === "killswitch") {
+      if (!opts.shared?.host || opts.shared.host.uiProjectId === projectId) {
+        analytics.record({ kind: "killswitch", tool: "killswitch", killSwitchOn: e.on, ok: true });
+      }
+      return;
+    }
     if (e.type !== "file.changed") return;
+    tsService.invalidateFile(e.path);
     if (e.source === "external" || e.source === "ui") {
       void fileLocks.markExternalChange(e.path, e.version).then((lock) => {
         if (!lock) return;
+        analytics.record({ kind: "file_lock_conflict", tool: "file_lock_conflict", agentId: lock.agentId, ok: false, detail: `${e.path} (${e.source})` });
         activity.record({
           source: "system",
           tool: "file_lock_conflict",
@@ -453,12 +582,19 @@ export function createContext(opts: {
   void checkpoints.prune().catch(() => {});
   void refreshFreshPath().catch(() => {}); // panaskan cache PATH registry tanpa memblokir startup
   oauth.prune();
-  return {
-    root: opts.root, projectId, projectName, config: opts.config, token: opts.token, port: opts.port,
-    bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, agents, fileLocks, changes, workplans,
-    vault, mcpRegistry, mcpBridge, autoVerify, freezeWorkplan, switching: false,
-    dispose: () => { if (avTimer) clearTimeout(avTimer); unsubscribeContext(); agents.dispose(); },
+  const ctx: Ctx = {
+    root: opts.root, projectId, projectName, config: opts.config, executionMode: executionSettings.mode,
+    ...((executionSettings.warning ?? (!executionSettings.modeConfigured ? `Mode belum dipilih; Restricted Operations aktif. securityProfile lama (${legacySecurityProfile ?? "safe"}) tidak diterapkan otomatis agar izin tidak meningkat.` : undefined)) ? { executionWarning: executionSettings.warning ?? `Mode belum dipilih; Restricted Operations aktif. securityProfile lama (${legacySecurityProfile ?? "safe"}) tidak diterapkan otomatis agar izin tidak meningkat.` } : {}), token: opts.token, port: opts.port,
+    bus, files, checkpoints, policy, activity, tasks, tunnel, oauth, agentStatus, agents, fileLocks, changes, workplans, analytics,
+    vault, mcpRegistry, mcpBridge, tsService, autoVerify,
+    mcpInflight: { count: 0 },
+    httpInflight: { count: 0 },
+    update: null,
+    host: opts.shared?.host ?? null,
+    freezeWorkplan, switching: false,
+    dispose: () => { if (avTimer) clearTimeout(avTimer); unsubscribeContext(); tsService.dispose(); agents.dispose(); if (!ctx.host) ctx.update?.dispose(); },
   };
+  return ctx;
 }
 
 /**
@@ -492,9 +628,26 @@ export async function switchProjectRoot(ctx: Ctx, requestedRoot: string): Promis
     if (typeof pkg?.name === "string" && pkg.name.trim()) projectName = pkg.name.trim();
   } catch { /* project non-node */ }
 
+  const previousProjectId = ctx.projectId;
+  const sharedUpdate = ctx.update;
+  // Host multi-project: buang runtime standalone project tujuan agar tidak ada dua runtime untuk root yang sama.
+  if (ctx.host) {
+    const targetId = projectIdOf(resolved);
+    if (ctx.host.hasRuntime(targetId) && ctx.host.runtime(targetId) !== ctx) {
+      const targetRunning = ctx.host.runtime(targetId)!.tasks.runningJobs();
+      if (targetRunning.length) {
+        throw new ToolError("PROJECT_BUSY", `Project tujuan masih menjalankan task: ${targetRunning.map((j) => `${j.task} (${j.id.slice(0, 8)})`).join(", ")}`, {
+          hint: "Tunggu task pada project tujuan selesai atau batalkan, lalu coba lagi.",
+        });
+      }
+      await ctx.host.disposeRuntime(targetId, { freeze: true });
+    }
+    ctx.host.projects.ensure(resolved, projectName);
+  }
+
   const next = createContext({
     root: resolved, config, token: ctx.token, port: ctx.port, projectName,
-    shared: { bus: ctx.bus, tunnel: ctx.tunnel, oauth: ctx.oauth, vault: ctx.vault, mcpRegistry: ctx.mcpRegistry },
+    shared: { bus: ctx.bus, tunnel: ctx.tunnel, oauth: ctx.oauth, vault: ctx.vault, mcpRegistry: ctx.mcpRegistry, agents: ctx.agents, host: ctx.host ?? undefined },
   });
   try {
     await next.workplans.load();
@@ -528,11 +681,13 @@ export async function switchProjectRoot(ctx: Ctx, requestedRoot: string): Promis
   ctx.configStamp = undefined;
   ctx.shutdownReason = undefined;
   ctx.watcher = undefined;
+  ctx.update = sharedUpdate;
   if (keepWatcher) {
     try { ctx.watcher = startWatcher(resolved, ctx.bus); }
     catch (error) { ctx.activity.record({ source: "system", tool: "project.watcher_start_failed", argsSummary: String((error as Error)?.message ?? error), ok: false, durationMs: 0 }); }
   }
   ctx.oauth.enabled = (ctx.config.oauthEnabled ?? true) && process.env.DEVBRIDGE_OAUTH_DISABLED !== "1";
+  if (ctx.host) ctx.host.adoptLegacySwitch(ctx, previousProjectId);
   ctx.activity.record({ source: "system", tool: "project.root_switched", argsSummary: `${projectName} (${resolved})`, ok: true, durationMs: 0 });
   return { root: ctx.root, projectId: ctx.projectId, projectName: ctx.projectName };
 }

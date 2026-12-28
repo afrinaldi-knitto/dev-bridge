@@ -46,4 +46,33 @@ describe("UI: posisi scroll tidak tereset oleh update", () => {
     expect(fnBody(ui, "appendTerminal")).toContain("nearBottom(o)");
     expect(fnBody(ui, "renderTerminal")).toContain("nearBottom(o)");
   });
+
+  it("Aktivitas terakhir tidak meremukkan tinggi baris dan dapat di-scroll setelah max-height", async () => {
+    const ui = await uiSource();
+    const itemRule = ui.match(/\.activity-list > div \{([^}]+)\}/)?.[1] ?? "";
+    expect(itemRule).toContain("flex:none");
+    expect(itemRule).not.toContain("overflow:hidden");
+    expect(itemRule).not.toContain("nowrap");
+    expect(ui).toMatch(/#activity \{[^}]*max-height:\d+px/);
+    expect(ui).toContain('id="activity" class="activity-list card-scroll mono"');
+  });
+
+  it("custom scrollbar diterapkan global, bukan hanya pada .card-scroll", async () => {
+    const ui = await uiSource();
+    expect(ui).toContain("*::-webkit-scrollbar { width:6px; height:6px; }");
+    expect(ui).toContain("*::-webkit-scrollbar-thumb { background:#2A3850; border-radius:999px; }");
+    expect(ui).toContain("*::-webkit-scrollbar-button { display:none;");
+    expect(ui).toContain("* { scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }");
+  });
+
+  it("hapus project dapat memilih project langsung dari dialog tanpa ganti project aktif", async () => {
+    const ui = await uiSource();
+    expect(ui).toContain('id="removeProjectDlg"');
+    expect(ui).toContain('id="removeProjectList"');
+    expect(ui).toContain('id="removeProjectCancel"');
+    const modalBody = fnBody(ui, "openRemoveProjectModal");
+    expect(modalBody).toContain("data-rm-project=");
+    expect(modalBody).toContain("confirmRemoveProject(target)");
+    expect(fnBody(ui, "confirmRemoveProject")).toContain('/api/projects/" + encodeURIComponent(target.id)');
+  });
 });

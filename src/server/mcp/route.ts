@@ -1,16 +1,13 @@
-import type { Express, NextFunction, Request, Response } from "express";
+﻿import type { Express, NextFunction, Request, Response } from "express";
 import express from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { tokenMatches } from "../auth/bearer.js";
 import type { Ctx } from "../context.js";
+import type { ProjectHost } from "../core/projectHost.js";
+import { ToolError } from "../core/pathGuard.js";
 import { originOf } from "../http/oauthRoutes.js";
 import { buildServer } from "./buildServer.js";
 
-/**
- * Auth /mcp: terima token statis DevBridge (Claude, header Bearer) ATAU OAuth
- * access token (Gemini). Tanpa auth yang sah dan OAuth aktif, balas 401 dengan
- * WWW-Authenticate RFC 9728 agar klien cloud bisa discovery otomatis.
- */
 function mcpAuth(ctx: Ctx) {
   return (req: Request, res: Response, next: NextFunction) => {
     const h = req.get("authorization") ?? "";
@@ -42,7 +39,6 @@ function rateLimit(maxPerMin = 300) {
     const arr = (hits.get(ip) ?? []).filter((t) => now - t < 60_000);
     arr.push(now);
     hits.set(ip, arr);
-    // Pangkas entri IP usang agar map tidak tumbuh tanpa batas.
     if (now - lastPrune > 60_000) {
       lastPrune = now;
       for (const [k, v] of hits) {
@@ -56,44 +52,60 @@ function rateLimit(maxPerMin = 300) {
   };
 }
 
-/**
- * Mount POST /mcp sebagai Streamable HTTP stateless + JSON response,
- * sehingga aman di balik Cloudflare Tunnel (hindari SSE yang tertahan proxy).
- * Token boleh via header Bearer ATAU secret-path /mcp/<token> (fallback bila
- * custom connector Claude menolak header Authorization).
- */
-export function mountMcp(app: Express, ctx: Ctx) {
+export function mountMcp(app: Express, ctx: Ctx, host?: ProjectHost) {
   const handler = async (req: Request, res: Response) => {
     const identity = res.locals.devbridgeAgent as { id: string; label: string } | undefined;
-    await ctx.agents.withAgent(identity ?? { id: "static:shared", label: "Shared static bearer" }, async () => {
-      const server = buildServer(ctx);
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined, // stateless
-        enableJsonResponse: true, // hindari SSE lewat tunnel
+    const principal = identity ?? { id: "static:shared", label: "Shared static bearer" };
+    const agentId = principal.id;
+    let runtime: Ctx = ctx;
+    if (host) {
+      const profile = host.agents.ensureProfile(principal);
+      if (profile.revoked) {
+        return res.status(403).json({ error: "agent_revoked", hint: "Akses agent ini sudah dicabut oleh pemilik mesin." });
+      }
+      const resolved = await host.resolveForAgent(agentId).catch((e) => {
+        if (e instanceof ToolError) return { error: e } as const;
+        throw e;
       });
-      res.on("close", () => {
-        transport.close().catch(() => {});
-        server.close().catch(() => {});
+      if ("error" in resolved) {
+        const err = resolved.error;
+        return res.status(err.code === "PROJECT_NOT_ASSIGNED" ? 403 : 400).json({ error: err.code, message: err.message, hint: (err.extra as any)?.hint });
+      }
+      if (resolved.access === "not_assigned") {
+        return res.status(403).json({ error: "not_assigned", hint: "Belum ada project yang di-assign ke agent ini. Pemilik mesin dapat menambahkan project dan meng-assign melalui UI DevBridge (kartu Agents & Akses)." });
+      }
+      if (resolved.access === "selection_required") {
+        res.set("x-devbridge-project-selection", "required");
+      }
+      if (resolved.runtime) runtime = resolved.runtime;
+    }
+    const inflight = host ? host.mcpInflight : runtime.mcpInflight;
+    inflight.count++;
+    try {
+      await runtime.agents.withAgent(principal, async () => {
+        const server = buildServer(runtime, host);
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: undefined,
+          enableJsonResponse: true,
+        });
+        res.on("close", () => {
+          transport.close().catch(() => {});
+          server.close().catch(() => {});
+        });
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
       });
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    });
+    } finally {
+      inflight.count = Math.max(0, inflight.count - 1);
+    }
   };
-  // 16mb: menampung write_binary_file satu panggilan (base64 ±33% lebih besar dari binernya)
-  // dan chunk upload biner; upload besar tetap lewat jalur chunked yang berurutan.
   const json = express.json({ limit: "16mb" });
-  // Rate limit SEBELUM auth agar percobaan token/tebakan juga terbatasi.
   app.post("/mcp", rateLimit(), mcpAuth(ctx), json, handler);
-  // Fallback secret-path: /mcp/<token>
   app.post("/mcp/:secret", rateLimit(), (req, res, next) => {
     if (ctx.config.allowSecretPath === false) return res.status(404).json({ error: "not_found", hint: "Secret-path dimatikan (allowSecretPath=false). Gunakan header Authorization Bearer atau OAuth." });
     if (req.params.secret && tokenMatches(req.params.secret, ctx.token)) { res.locals.devbridgeAgent = { id: "static:shared", label: "Shared static bearer" }; return next(); }
     return res.status(401).json({ error: "unauthorized" });
   }, json, handler);
-  // GET probe (validator connector/browser): balas 200 info server agar validasi
-  // "server bisa dijangkau" tidak salah vonis mati. Klien SSE sungguhan
-  // (Accept: text/event-stream) tetap dapat 405 sesuai spesifikasi Streamable HTTP
-  // untuk server yang tidak menawarkan stream GET.
   const getProbe = (req: Request, res: Response) => {
     const accept = req.get("accept") ?? "";
     if (accept.includes("text/event-stream")) {

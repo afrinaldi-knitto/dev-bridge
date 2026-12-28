@@ -114,17 +114,37 @@
   .agent-roster-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .agent-roster-name { color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; }
   .agent-roster-meta,.agent-roster-history { color:var(--faint); font-size:9px; word-break:break-word; margin-top:3px; }
-  .activity-list { display:flex; flex-direction:column; gap:3px; font-size:10px; }
-  .activity-list div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .card-scroll { overflow-y:auto; overscroll-behavior:contain; padding-right:4px; scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }
+  .activity-list { display:flex; flex-direction:column; gap:4px; font-size:11px; line-height:1.45; color:#C9D1D9; min-width:0; max-width:100%; }
+  .activity-list > div { flex:none; white-space:normal; overflow-wrap:anywhere; word-break:break-word; padding:4px 6px; border-radius:5px; background:#0F1522; border:1px solid var(--line); }
+  /* Custom scrollbar seragam di seluruh UI — menyamai gaya .card-scroll */
+  * { scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }
+  *::-webkit-scrollbar { width:6px; height:6px; }
+  *::-webkit-scrollbar-track { background:transparent; border-radius:999px; }
+  *::-webkit-scrollbar-thumb { background:#2A3850; border-radius:999px; }
+  *::-webkit-scrollbar-thumb:hover { background:#3D5275; }
+  *::-webkit-scrollbar-button { display:none; height:0; width:0; }
+  *::-webkit-scrollbar-corner { background:transparent; }
+  .card-scroll { overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; padding-right:4px; scrollbar-width:thin; scrollbar-color:#2A3850 transparent; }
   .card-scroll::-webkit-scrollbar { width:6px; height:6px; }
   .card-scroll::-webkit-scrollbar-track { background:transparent; border-radius:999px; }
   .card-scroll::-webkit-scrollbar-thumb { background:#2A3850; border-radius:999px; }
   .card-scroll::-webkit-scrollbar-thumb:hover { background:#3D5275; }
   .card-scroll::-webkit-scrollbar-button { display:none; height:0; width:0; }
   #approvalsScroll { max-height:240px; }
-  #activity { max-height:180px; }
+  #activity { max-height:200px; min-height:0; flex:none; }
   #checkpoints { max-height:200px; }
+  .proj-sel { max-width:200px; height:26px; background:#0F1522; border:1px solid var(--line); border-radius:6px; color:var(--text); font:inherit; font-size:11px; padding:0 6px; outline:none; }
+  .agent-filter-row { display:flex; align-items:center; gap:6px; margin-bottom:2px; }
+  .agent-filter-row select { flex:1; min-width:0; height:24px; background:#0F1522; border:1px solid var(--line); border-radius:6px; color:var(--text); font:inherit; font-size:10px; padding:0 6px; outline:none; }
+  .agent-roster-item.revoked { opacity:.6; }
+  .agent-roster-chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:4px; }
+  .agent-chip { font-size:9px; padding:1px 6px; border-radius:999px; background:#1A2332; color:#C9D1D9; border:1px solid var(--line); }
+  .agent-chip.active { background:var(--acc-bg); border-color:rgba(91,141,239,.45); color:var(--acc); }
+  .agent-roster-actions { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .agent-roster-actions .btn { height:20px; padding:0 6px; font-size:9px; }
+  .wp-others { display:flex; flex-direction:column; gap:4px; margin-top:4px; }
+  .wp-other-row { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:10px; padding:4px 6px; border-radius:6px; background:#0F1522; border:1px solid var(--line); cursor:pointer; }
+  .wp-other-row:hover { border-color:var(--acc); }
   .wp-proj { font-size:9px; font-weight:600; color:#C9D1D9; background:#0F1522; border:1px solid var(--line); border-radius:999px; padding:1px 7px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .wp-badge { font-size:9px; font-weight:700; border-radius:999px; padding:1px 7px; white-space:nowrap; background:#1B2434; color:var(--mut); }
   .wp-badge.in_progress { background:var(--acc-bg); color:var(--acc); }
@@ -246,6 +266,46 @@
   .doctor-row { display:flex; gap:8px; align-items:center; height:20px; }
   .footnote { margin-top:14px; }
 
+  /* ---------- view switcher & AI Analytics page (read-only) ---------- */
+  .view-switch { display:inline-flex; background:#0F1522; border:1px solid var(--line); border-radius:8px; padding:2px; gap:2px; flex:none; }
+  .view-switch .vbtn { height:24px; padding:0 10px; border:0; border-radius:6px; background:transparent; color:var(--mut); font:inherit; font-size:11px; font-weight:600; cursor:pointer; }
+  .view-switch .vbtn:hover { color:var(--text); }
+  .view-switch .vbtn.active { background:var(--acc-bg); color:var(--acc); }
+  .analytics-page { flex:1; min-height:0; display:flex; flex-direction:column; background:var(--bg); overflow:hidden; }
+  .analytics-page[hidden], .layout[hidden] { display:none !important; }
+  .an-head { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 20px; background:var(--panel); border-bottom:1px solid var(--line); }
+  .an-title-wrap { display:flex; align-items:center; gap:8px; margin-right:6px; }
+  .an-title { font-size:15px; font-weight:700; color:var(--text); margin:0; }
+  .an-ro-badge { font-size:10px; font-weight:600; color:var(--ok-t); background:var(--ok-bg); border:1px solid rgba(63,185,80,.35); border-radius:999px; padding:2px 8px; }
+  .an-filters { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  .an-filters select { height:28px; background:#0F1522; border:1px solid var(--line); border-radius:6px; color:var(--text); font:inherit; font-size:11px; padding:0 8px; outline:none; }
+  .an-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-left:auto; }
+  .an-tabs { flex:none; display:flex; flex-wrap:wrap; gap:4px; padding:8px 20px 0; background:var(--panel); border-bottom:1px solid var(--line); }
+  .an-tabs .tab { height:32px; padding:0 12px; }
+  .an-body { flex:1; min-height:0; overflow-y:auto; padding:16px 20px 28px; display:flex; flex-direction:column; gap:14px; }
+  .an-disclaimer { font-size:11px; color:var(--mut); background:#0F1522; border:1px solid var(--line); border-radius:8px; padding:8px 12px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  .an-kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:10px; }
+  .an-kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; display:flex; flex-direction:column; gap:4px; min-width:0; }
+  .an-kpi-lbl { font-size:10px; color:var(--mut); text-transform:uppercase; letter-spacing:.05em; }
+  .an-kpi-val { font-size:20px; font-weight:700; color:var(--text); font-family:Consolas,monospace; }
+  .an-kpi-sub { font-size:10px; color:var(--faint); }
+  .an-kpi-val.ok { color:var(--ok-t); } .an-kpi-val.bad { color:var(--bad-t); } .an-kpi-val.warn { color:var(--warn); } .an-kpi-val.acc { color:var(--acc); }
+  .an-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px; }
+  .an-panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; display:flex; flex-direction:column; gap:10px; min-width:0; }
+  .an-panel-title { font-size:12px; font-weight:700; color:var(--text); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .an-table-wrap { width:100%; overflow-x:auto; }
+  .an-table { width:100%; border-collapse:collapse; font-size:11px; }
+  .an-table th { text-align:left; font-size:10px; color:var(--faint); text-transform:uppercase; letter-spacing:.05em; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .an-table td { padding:7px 8px; border-bottom:1px solid rgba(31,42,60,.6); color:#C9D1D9; vertical-align:top; }
+  .an-table tr:last-child td { border-bottom:0; }
+  .an-table .num { text-align:right; font-family:Consolas,monospace; white-space:nowrap; }
+  .an-bar-track { width:100%; height:6px; border-radius:999px; background:#0E1420; overflow:hidden; margin-top:4px; }
+  .an-bar-fill { height:100%; background:var(--acc); border-radius:999px; }
+  .an-bar-fill.ok { background:var(--ok-t); } .an-bar-fill.bad { background:var(--bad-t); } .an-bar-fill.warn { background:var(--warn); }
+  .an-chart { width:100%; height:170px; display:block; }
+  .an-pill { display:inline-block; font-size:9px; font-weight:700; padding:1px 6px; border-radius:999px; background:#1B2434; color:var(--mut); }
+  .an-pill.ok { background:var(--ok-bg); color:var(--ok-t); } .an-pill.bad { background:var(--bad-bg); color:var(--bad-t); } .an-pill.warn { background:rgba(210,153,34,.16); color:var(--warn); } .an-pill.acc { background:var(--acc-bg); color:var(--acc); }
+
   @media (max-width:1180px) {
     .layout { grid-template-columns:260px minmax(0,1fr); }
     .right-panel { display:none; }
@@ -263,7 +323,14 @@
 <header class="app-header">
   <div class="logo">D</div>
   <span class="brand">DevBridge</span>
-  <span class="proj" id="projName">…</span>
+  <nav class="view-switch" role="tablist" aria-label="Navigasi tampilan DevBridge">
+    <button type="button" id="navWorkbench" class="vbtn active" role="tab" aria-selected="true" title="Tampilan Workbench (Alt+1)">Workbench</button>
+    <button type="button" id="navAnalytics" class="vbtn" role="tab" aria-selected="false" title="Halaman AI Analytics read-only (Alt+2)">Analytics</button>
+  </nav>
+  <select id="projectSelect" class="proj-sel" title="Project yang sedang dilihat UI (tidak mengubah project aktif agent)"></select>
+  <span class="proj" id="projName" hidden>…</span>
+  <button id="addProjectBtn" type="button" class="btn sm ghost" title="Tambahkan folder project ke registry multi-project">+ Project</button>
+  <button id="removeProjectBtn" type="button" class="btn sm ghost" title="Pilih dan hapus project dari registry (tidak menghapus file)">- Project</button>
   <span class="chip" id="branchChip" hidden>main</span>
   <div class="tunnel-pill" id="tunnelPill">
     <span class="dot" id="tunnelDot"></span>
@@ -277,7 +344,7 @@
   <button id="shutdownBtn" class="btn danger" title="Hentikan semua proses termasuk Cloudflare Tunnel dan keluar dari aplikasi">⏻ Berhenti</button>
 </header>
 
-<main class="layout">
+<main class="layout" id="workbenchMain">
 
   <aside class="left-panel">
     <div class="left-title">Perubahan</div>
@@ -333,12 +400,32 @@
         <div class="card-title" id="oauthTitle" style="margin-top:6px" hidden>OAuth Gemini <span class="count" id="oauthCount"></span></div>
         <div id="oauthPending" class="empty">Tidak ada permintaan koneksi.</div>
       </div>
+      <details id="approvedToolsWrap" hidden>
+        <summary>Tool sudah disetujui (<span id="approvedToolsCount">0</span>)</summary>
+        <div id="approvedToolsList" style="margin-top:6px"></div>
+      </details>
     </section>
 
     <section class="card" id="workplanCard">
       <div class="card-title">Workplan <span class="wp-proj" id="wpProject"></span><span class="spacer"></span><span class="wp-badge" id="wpStatus">Kosong</span></div>
       <div id="workplanBody" class="small muted">Memuat…</div>
       <div class="muted small">Read-only — hanya diperbarui oleh agent.</div>
+    </section>
+
+    <section class="card" id="executionCard">
+      <div class="card-title">Mode Eksekusi</div>
+      <label for="executionMode" class="muted small">Mode untuk project ini</label>
+      <select id="executionMode" style="width:100%;margin:8px 0;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--fg)">
+        <option value="autonomous-safe">Autonomous Safe</option>
+        <option value="autonomous-developer">Autonomous Developer</option>
+        <option value="restricted-operations">Restricted Operations</option>
+      </select>
+      <div id="executionModeHelp" class="muted small"></div>
+      <div id="executionWarning" class="small" style="margin-top:8px;color:var(--warn)" hidden></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:10px">
+        <button id="saveExecutionModeBtn" class="btn sm primary" type="button">Simpan Mode</button>
+      </div>
+      <div class="muted small" style="margin-top:8px">Semua mode tetap tunduk pada kill switch, path guard, klasifikasi risiko, dan penolakan pola berbahaya.</div>
     </section>
 
     <section class="card" id="mcpCard">
@@ -351,10 +438,32 @@
       <div class="muted small">Import 1-klik masuk nonaktif &amp; secret dipindah ke <code>vault:NAMA</code>.</div>
     </section>
 
-    <section class="card">
-      <div class="card-title">Agent</div>
+        <section class="card" id="updateCard">
+      <div class="card-title">Update Lokal <span class="spacer"></span><span class="count" id="updateBadge"></span></div>
+      <div id="updateStatus" class="small" style="color:var(--mut)">Memeriksa status build?</div>
+      <div id="updateMeta" class="muted small mono" style="margin-top:4px;white-space:normal;overflow-wrap:anywhere"></div>
+      <div id="updateBlockers" class="small" style="margin-top:4px;color:#D29922;white-space:normal;overflow-wrap:anywhere"></div>
+      <div class="btn-row" style="margin-top:8px;flex-wrap:wrap">
+        <button type="button" id="updateBuildApplyBtn" class="btn sm" style="background:var(--acc);border-color:var(--acc);color:#fff;flex:1 1 140px">Build &amp; Terapkan</button>
+        <button type="button" id="updateApplyBtn" class="btn sm" style="flex:1 1 120px">Terapkan siap</button>
+        <button type="button" id="updateCheckBtn" class="btn sm ghost" style="flex:0 0 auto">Cek</button>
+      </div>
+      <label class="muted small" style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:8px">
+        <input type="checkbox" id="updateAutoApply" checked /> Auto-terapkan saat idle (setelah build sukses)
+      </label>
+      <div class="muted small" style="margin-top:6px">Update murni dari build lokal di disk (tanpa cek commit/GitHub): bila build lebih baru sudah tersedia, langsung diterapkan tanpa <code>npm run build</code> ulang; bila belum ada, dijalankan build lalu restart worker saat idle. Tunnel tetap aktif (URL tidak berubah).</div>
+    </section>
+
+<section class="card" id="agentsCard">
+      <div class="card-title">Agents &amp; Akses <span class="spacer"></span><span class="count" id="agentsCount"></span></div>
+      <div class="agent-filter-row">
+        <span class="muted small">Ruang kerja:</span>
+        <select id="agentFilter" title="Filter Workplan, Aktivitas, Terminal &amp; Tasks per agent">
+          <option value="">Semua agent</option>
+        </select>
+      </div>
       <div class="agent-context"><span class="dot" id="agentDot"></span><span id="agentContext">Agent idle — belum ada aktivitas</span></div>
-      <div id="agentRoster" class="agent-roster"><div class="empty">Belum ada agent terhubung.</div></div>
+      <div id="agentRoster" class="agent-roster card-scroll"><div class="empty">Belum ada agent terhubung.</div></div>
       <div id="agentActivity" class="muted small mono"></div>
     </section>
 
@@ -374,6 +483,7 @@
     <div class="tabs bottom-tabs">
       <button class="tab active" id="btabTerminal">Terminal</button>
       <button class="tab" id="btabTasks">Tasks</button>
+      <span id="bottomAgentScope" class="chip" style="margin-left:8px" hidden></span>
       <span class="spacer"></span>
       <label class="muted small" style="display:flex;align-items:center;gap:6px;cursor:pointer">
         <input type="checkbox" id="autoScroll" checked /> Auto-scroll
@@ -399,6 +509,47 @@
     </div>
   </section>
 </main>
+
+<section id="analyticsPage" class="analytics-page" aria-label="Halaman AI Analytics" hidden>
+  <div class="an-head">
+    <div class="an-title-wrap">
+      <h2 class="an-title">AI Analytics</h2>
+      <span class="an-ro-badge" title="Halaman ini hanya menampilkan dan mengekspor data tanpa mengubah state project">Read-only</span>
+    </div>
+    <div class="an-filters">
+      <select id="anScope" aria-label="Cakupan project analytics">
+        <option value="project">Project ini</option>
+        <option value="all">Semua Project</option>
+      </select>
+      <select id="anRange" aria-label="Rentang waktu analytics">
+        <option value="session">Sesi ini</option>
+        <option value="24h">24 Jam</option>
+        <option value="7d" selected>7 Hari</option>
+        <option value="30d">30 Hari</option>
+        <option value="all">Semua</option>
+      </select>
+      <select id="anAgent" aria-label="Filter agent analytics">
+        <option value="">Semua agent</option>
+      </select>
+    </div>
+    <div class="an-actions">
+      <button type="button" id="anRefreshBtn" class="btn sm" title="Muat ulang metrik AI terbaru">Refresh</button>
+      <button type="button" id="anExportJsonBtn" class="btn sm" title="Unduh laporan analytics sebagai JSON (read-only)">Ekspor JSON</button>
+      <button type="button" id="anExportCsvBtn" class="btn sm" title="Unduh laporan analytics sebagai CSV (read-only)">Ekspor CSV</button>
+    </div>
+  </div>
+  <div class="an-tabs" role="tablist" aria-label="Menu AI Analytics">
+    <button type="button" class="tab active" data-an-tab="overview" role="tab" aria-selected="true">Ringkasan</button>
+    <button type="button" class="tab" data-an-tab="agents" role="tab" aria-selected="false">Agent / Model</button>
+    <button type="button" class="tab" data-an-tab="tools" role="tab" aria-selected="false">Tool &amp; Konteks</button>
+    <button type="button" class="tab" data-an-tab="workplans" role="tab" aria-selected="false">Workplan &amp; Handoff</button>
+    <button type="button" class="tab" data-an-tab="quality" role="tab" aria-selected="false">Kualitas &amp; Verify</button>
+    <button type="button" class="tab" data-an-tab="security" role="tab" aria-selected="false">Keamanan &amp; Approval</button>
+  </div>
+  <div id="anContent" class="an-body">
+    <div class="empty">Memuat data AI Analytics…</div>
+  </div>
+</section>
 
 <dialog id="confirmDlg" class="confirm-dlg">
   <div class="confirm-card">
@@ -479,9 +630,12 @@
           <button type="button" class="option" data-tunnel="named">Named Tunnel<br><small>URL tetap</small></button>
           <button type="button" class="option" data-tunnel="off">Off<br><small>Hanya lokal 127.0.0.1</small></button>
         </div>
-        <div id="namedFields" hidden style="gap:8px;margin-top:10px">
-          <input id="tunnelName" class="mono" placeholder="nama tunnel (devbridge)" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
-          <input id="tunnelHost" class="mono" placeholder="mcp.domainmu.com" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
+        <div id="namedFields" hidden style="flex-direction:column;gap:8px;margin-top:10px">
+          <div style="display:flex;gap:8px">
+            <input id="tunnelName" class="mono" placeholder="nama tunnel (devbridge)" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
+            <input id="tunnelHost" class="mono" placeholder="mcp.domainmu.com" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
+          </div>
+          <div class="muted small">Named Tunnel membutuhkan <code>~/.cloudflared/cert.pem</code> (jalankan <code>cloudflared tunnel login</code>). Tanpa cert.pem, pilih <b>Quick Tunnel</b>.</div>
         </div>
         <div class="url-row">
           <span class="dot" id="connectDot"></span>
@@ -527,16 +681,67 @@
   </div>
 </dialog>
 
+<dialog id="addProjectDlg">
+  <h3>Tambah project</h3>
+  <p class="muted small" style="margin:0 0 10px">Daftarkan folder project ke registry multi-project DevBridge. File project tidak berubah; agent baru bisa mengakses setelah di-assign.</p>
+  <div class="input-row">
+    <input id="addProjectPath" class="mono" spellcheck="false" placeholder="C:\path\ke\project" />
+    <button type="button" id="addProjectBrowse" class="btn">Pilih</button>
+  </div>
+  <div id="addProjectMsg" class="small" style="margin-top:6px;color:var(--bad-t)" hidden></div>
+  <div class="btn-row" style="margin-top:14px;justify-content:flex-end">
+    <button type="button" id="addProjectCancel" class="btn">Batal</button>
+    <button type="button" id="addProjectSave" class="btn" style="background:var(--acc);border-color:var(--acc);color:#fff">Tambahkan</button>
+  </div>
+</dialog>
+
+<dialog id="removeProjectDlg">
+  <h3>Hapus project dari registry</h3>
+  <p class="muted small" style="margin:0 0 10px">Pilih project yang ingin dihapus tanpa perlu mengganti project aktif. File project di disk TIDAK dihapus.</p>
+  <div id="removeProjectList" style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;margin-bottom:10px"></div>
+  <div id="removeProjectMsg" class="small" style="margin-top:6px;color:var(--bad-t)" hidden></div>
+  <div class="btn-row" style="margin-top:14px;justify-content:flex-end">
+    <button type="button" id="removeProjectCancel" class="btn">Tutup</button>
+  </div>
+</dialog>
+
+<dialog id="assignDlg">
+  <h3 id="assignTitle">Atur akses project</h3>
+  <p class="muted small" style="margin:0 0 10px">Centang project yang boleh diakses agent ini, lalu pilih project aktif awal.</p>
+  <div id="assignList" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;margin-bottom:10px"></div>
+  <label class="muted small" for="assignActiveSelect">Project aktif</label>
+  <select id="assignActiveSelect" class="proj-sel" style="width:100%;margin-top:4px"></select>
+  <div id="assignMsg" class="small" style="margin-top:6px;color:var(--bad-t)" hidden></div>
+  <div class="btn-row" style="margin-top:14px;justify-content:flex-end">
+    <button type="button" id="assignCancel" class="btn">Batal</button>
+    <button type="button" id="assignSave" class="btn" style="background:var(--acc);border-color:var(--acc);color:#fff">Simpan</button>
+  </div>
+</dialog>
+
+<dialog id="aliasDlg">
+  <h3>Ubah alias agent</h3>
+  <p class="muted small" id="aliasSub" style="margin:0 0 8px">Kosongkan untuk kembali ke alias otomatis (mis. Kimi #1).</p>
+  <input id="aliasInput" class="mono" style="width:100%;height:34px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;outline:none;box-sizing:border-box" placeholder="Mis. Kimi DevBridge" />
+  <div id="aliasMsg" class="small" style="margin-top:6px;color:var(--bad-t)" hidden></div>
+  <div class="btn-row" style="margin-top:14px;justify-content:flex-end">
+    <button type="button" id="aliasCancel" class="btn">Batal</button>
+    <button type="button" id="aliasSave" class="btn" style="background:var(--acc);border-color:var(--acc);color:#fff">Simpan</button>
+  </div>
+</dialog>
+
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
 
 let project = {}, conn = {};
+let projectsCache = [];
+let agentsCache = [];
+let selectedAgentId = "";
 let selectedPath = null;
 let bottomTab = "terminal";
 let lastStatus = null;
 let autoScroll = true;
-const jobs = new Map(); // jobId -> {id,name,cmd,status,exitCode,startedAt,endedAt,output}
+const jobs = new Map(); // jobId -> {id,name,cmd,status,exitCode,startedAt,endedAt,output,agentId,agentLabel}
 let selectedJobId = null;
 
 function ago(iso) {
@@ -813,20 +1018,71 @@ function renderApprovals(a) {
   updateClearBtn();
   $("#apprCount").textContent = n ? "· " + n : "";
   const w = $("#approvals");
-  if (!shouldRender(w, JSON.stringify(a.pending))) return;
-  preserveUiState(w, () => {
-    w.className = n ? "" : "empty";
-    w.innerHTML = n ? "" : "Tidak ada.";
-    for (const p of a.pending) {
-      const d = document.createElement("div");
-      d.className = "item";
-      d.innerHTML = `<b>${esc(p.tool)}</b><div class="mono">${esc(p.detail)}</div><small>${esc(p.requestedAt)}</small>
-        <div class="item-actions"><button class="btn ok sm">Setujui</button><button class="btn danger sm">Tolak</button></div>`;
-      d.querySelectorAll("button")[0].onclick = async () => { await api("/api/approvals/" + p.id, { method: "POST", body: JSON.stringify({ decision: "approve" }) }); refreshSide(); };
-      d.querySelectorAll("button")[1].onclick = async () => { await api("/api/approvals/" + p.id, { method: "POST", body: JSON.stringify({ decision: "deny" }) }); refreshSide(); };
-      w.appendChild(d);
+  if (shouldRender(w, JSON.stringify(a.pending))) {
+    preserveUiState(w, () => {
+      w.className = n ? "" : "empty";
+      w.innerHTML = n ? "" : "Tidak ada.";
+      for (const p of a.pending) {
+        const d = document.createElement("div");
+        d.className = "item";
+        const who = p.requesterLabel || p.requesterPrincipal || "";
+        const whoHtml = who ? ` <span class="agent-chip">${esc(who)}</span>` : "";
+        const projHtml = p.projectName ? ` <span class="agent-chip active">${esc(p.projectName)}</span>` : "";
+        const rememberHint = p.remember === false
+          ? "Persetujuan sekali pakai (tidak disimpan otomatis)."
+          : "Setelah disetujui, tool ini diizinkan otomatis di project ini ke depannya.";
+        d.innerHTML = `<b>${esc(p.tool)}</b>${whoHtml}${projHtml}<div class="mono">${esc(p.detail)}</div><small>${esc(p.requestedAt)}</small><div class="muted small" style="margin-top:2px">${esc(rememberHint)}</div>
+          <div class="item-actions"><button class="btn ok sm">Setujui</button><button class="btn danger sm">Tolak</button></div>`;
+        d.querySelectorAll("button")[0].onclick = async () => { await api("/api/approvals/" + p.id, { method: "POST", body: JSON.stringify({ decision: "approve" }) }); refreshSide(); };
+        d.querySelectorAll("button")[1].onclick = async () => { await api("/api/approvals/" + p.id, { method: "POST", body: JSON.stringify({ decision: "deny" }) }); refreshSide(); };
+        w.appendChild(d);
+      }
+    }, { extraPanels: [$("#approvalsScroll"), $(".right-panel")] });
+  }
+  const approved = Array.isArray(a.approvedTools) ? a.approvedTools : [];
+  const wrap = $("#approvedToolsWrap");
+  const list = $("#approvedToolsList");
+  const cnt = $("#approvedToolsCount");
+  if (wrap && list && cnt) {
+    wrap.hidden = !approved.length;
+    cnt.textContent = String(approved.length);
+    if (shouldRender(list, JSON.stringify(approved))) {
+      preserveUiState(list, () => {
+        list.innerHTML = "";
+        if (!approved.length) return;
+        const note = document.createElement("div");
+        note.className = "muted small";
+        note.style.marginBottom = "6px";
+        note.textContent = "Tool berikut sudah disetujui dan tidak meminta persetujuan ulang di project ini. Pola berbahaya & kill switch tetap memblokir.";
+        list.appendChild(note);
+        for (const tool of approved) {
+          const row = document.createElement("div");
+          row.className = "item";
+          row.style.display = "flex";
+          row.style.alignItems = "center";
+          row.style.justifyContent = "space-between";
+          row.style.gap = "8px";
+          row.innerHTML = `<span class="mono" style="word-break:break-all">${esc(tool)}</span><button class="btn sm danger" type="button">Cabut</button>`;
+          row.querySelector("button").onclick = async () => {
+            await api("/api/approvals/revoke", { method: "POST", body: JSON.stringify({ tool }) });
+            refreshSide();
+          };
+          list.appendChild(row);
+        }
+        if (approved.length > 1) {
+          const act = document.createElement("div");
+          act.className = "item-actions";
+          act.style.marginTop = "6px";
+          act.innerHTML = '<button class="btn sm danger" type="button">Cabut semua izin tool</button>';
+          act.querySelector("button").onclick = async () => {
+            await api("/api/approvals/revoke", { method: "POST", body: JSON.stringify({ all: true }) });
+            refreshSide();
+          };
+          list.appendChild(act);
+        }
+      }, { extraPanels: [$("#approvalsScroll"), $(".right-panel")] });
     }
-  }, { extraPanels: [$("#approvalsScroll"), $(".right-panel")] });
+  }
 }
 async function renderOauthPending() {
   try {
@@ -898,6 +1154,153 @@ async function renderOauthPending() {
     } catch (e) { /* diamkan */ }
   } catch (e) { /* diamkan */ }
 }
+function agentQuery() {
+  return selectedAgentId ? "agentId=" + encodeURIComponent(selectedAgentId) : "";
+}
+function selectedAgentLabel() {
+  if (!selectedAgentId) return "";
+  const found = agentsCache.find((a) => a.id === selectedAgentId);
+  return found ? (found.customAlias || found.autoAlias || found.label || found.id) : selectedAgentId;
+}
+function syncAgentFilterSelect() {
+  const sel = $("#agentFilter");
+  if (!sel) return;
+  const sig = JSON.stringify(agentsCache.map((a) => ({ id: a.id, label: a.customAlias || a.autoAlias || a.label || a.id, revoked: !!a.revoked })));
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = `<option value="">Semua agent</option>` + agentsCache.map((a) => {
+      const nm = a.customAlias || a.autoAlias || a.label || a.id;
+      return `<option value="${esc(a.id)}">${esc(nm)}${a.revoked ? " (dicabut)" : ""}</option>`;
+    }).join("");
+  }
+  sel.value = selectedAgentId;
+  const scope = $("#bottomAgentScope");
+  if (scope) {
+    const lbl = selectedAgentLabel();
+    scope.hidden = !lbl;
+    scope.textContent = lbl ? `Agent: ${lbl}` : "";
+  }
+}
+function setSelectedAgent(id) {
+  selectedAgentId = id || "";
+  selectedJobId = null;
+  syncAgentFilterSelect();
+  loadAgentStatus();
+  renderWorkplan();
+  renderActivity();
+  renderTasks();
+  renderTerminal();
+}
+function renderProjectsSelect() {
+  const sel = $("#projectSelect");
+  if (!sel) return;
+  const sig = JSON.stringify(projectsCache.map((p) => ({ id: p.id, name: p.name, uiSelected: !!p.uiSelected })));
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = projectsCache.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+  }
+  const active = projectsCache.find((p) => p.uiSelected) || projectsCache[0];
+  if (active) sel.value = active.id;
+  const rmBtn = $("#removeProjectBtn");
+  if (rmBtn) rmBtn.disabled = projectsCache.length <= 1;
+}
+async function loadProjects() {
+  try {
+    const data = await api("/api/projects");
+    projectsCache = Array.isArray(data.projects) ? data.projects : [];
+    renderProjectsSelect();
+  } catch (e) {}
+}
+async function selectUiProject(projectId) {
+  try {
+    await api("/api/projects/select", { method: "POST", body: JSON.stringify({ projectId }) });
+    selectedPath = null;
+    selectedJobId = null;
+    jobs.clear();
+    await loadProjects();
+    await loadProject();
+    await loadChanges();
+    await refreshSide();
+    await loadAgentStatus();
+    await loadAgents();
+    renderTasks();
+    renderTerminal();
+    if (currentView === "analytics") await loadAnalytics();
+  } catch (e) {
+    openNotice("Gagal mengganti project", String(e?.message || e?.error || e));
+    renderProjectsSelect();
+  }
+}
+function openAssignModal(agent) {
+  const dlg = $("#assignDlg");
+  const list = $("#assignList");
+  const activeSel = $("#assignActiveSelect");
+  const msg = $("#assignMsg");
+  if (!dlg || !list || !activeSel) return;
+  msg.hidden = true;
+  msg.textContent = "";
+  const currentIds = new Set(agent.assignedProjectIds || []);
+  $("#assignTitle").textContent = `Atur akses: ${agent.customAlias || agent.autoAlias || agent.label || agent.id}`;
+  list.innerHTML = projectsCache.map((p) => `
+    <label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#0F1522">
+      <input type="checkbox" value="${esc(p.id)}" ${currentIds.has(p.id) ? "checked" : ""} />
+      <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><b>${esc(p.name)}</b> <span class="faint mono">${esc(p.root)}</span></span>
+    </label>`).join("") || '<div class="empty">Belum ada project terdaftar.</div>';
+  const syncActiveOpts = () => {
+    const checked = [...list.querySelectorAll("input[type=checkbox]:checked")].map((i) => i.value);
+    activeSel.innerHTML = checked.length
+      ? checked.map((id) => {
+          const p = projectsCache.find((x) => x.id === id);
+          return `<option value="${esc(id)}">${esc(p ? p.name : id)}</option>`;
+        }).join("")
+      : `<option value="">(tidak ada project dipilih)</option>`;
+    if (agent.activeProjectId && checked.includes(agent.activeProjectId)) activeSel.value = agent.activeProjectId;
+  };
+  list.querySelectorAll("input[type=checkbox]").forEach((cb) => cb.addEventListener("change", syncActiveOpts));
+  syncActiveOpts();
+  $("#assignSave").onclick = async () => {
+    const projectIds = [...list.querySelectorAll("input[type=checkbox]:checked")].map((i) => i.value);
+    const activeProjectId = activeSel.value || undefined;
+    try {
+      await api("/api/agents/" + encodeURIComponent(agent.id) + "/assign", {
+        method: "POST",
+        body: JSON.stringify({ projectIds, activeProjectId }),
+      });
+      dlg.close();
+      await loadAgents();
+      await loadProjects();
+    } catch (e) {
+      msg.textContent = String(e?.message || e?.error || "Gagal menyimpan assignment");
+      msg.hidden = false;
+    }
+  };
+  dlg.showModal();
+}
+function openAliasModal(agent) {
+  const dlg = $("#aliasDlg");
+  const inp = $("#aliasInput");
+  const msg = $("#aliasMsg");
+  if (!dlg || !inp) return;
+  msg.hidden = true;
+  msg.textContent = "";
+  inp.value = agent.customAlias || "";
+  $("#aliasSub").textContent = `Alias otomatis: ${agent.autoAlias || agent.label || agent.id}. Kosongkan untuk memakai alias otomatis.`;
+  $("#aliasSave").onclick = async () => {
+    try {
+      await api("/api/agents/" + encodeURIComponent(agent.id) + "/alias", {
+        method: "POST",
+        body: JSON.stringify({ alias: inp.value.trim() }),
+      });
+      dlg.close();
+      await loadAgents();
+      refreshSide();
+    } catch (e) {
+      msg.textContent = String(e?.message || e?.error || "Gagal menyimpan alias");
+      msg.hidden = false;
+    }
+  };
+  dlg.showModal();
+}
 function renderAgentStatus(s) {
   if (!s) return;
   lastStatus = s;
@@ -907,18 +1310,31 @@ function renderAgentStatus(s) {
   $("#agentActivity").textContent = s.activity ? "⚙ " + s.activity.label + " · " + ago(s.activity.at) : "";
 }
 async function loadAgentStatus(initial = false) {
-  try { renderAgentStatus(await api("/api/agent-status")); } catch (e) {}
+  try {
+    const qs = agentQuery();
+    renderAgentStatus(await api("/api/agent-status" + (qs ? "?" + qs : "")));
+  } catch (e) {}
 }
 function renderAgents(agents) {
+  agentsCache = Array.isArray(agents) ? agents : [];
+  syncAgentFilterSelect();
+  const cnt = $("#agentsCount");
+  if (cnt) {
+    const live = agentsCache.filter((a) => !a.revoked).length;
+    cnt.textContent = live ? `· ${live}` : "";
+  }
   const root = $("#agentRoster");
   if (!root) return;
-  const list = (agents || []).slice(0, 12).map((agent) => ({
+  const list = agentsCache.slice(0, 24).map((agent) => ({
     agent,
-    active: Boolean(agent.lastSeenAt && Date.now() - Date.parse(agent.lastSeenAt) < 30000),
+    active: Boolean(!agent.revoked && agent.lastSeenAt && Date.now() - Date.parse(agent.lastSeenAt) < 30000),
   }));
   const sig = JSON.stringify(list.map(({ agent, active }) => ({
-    id: agent.id, label: agent.label, statusLabel: agent.statusLabel, phase: agent.phase,
-    currentWorkplanId: agent.currentWorkplanId, active, history: (agent.history || []).slice(-3),
+    id: agent.id, label: agent.label, customAlias: agent.customAlias, autoAlias: agent.autoAlias,
+    revoked: !!agent.revoked, statusLabel: agent.statusLabel, phase: agent.phase,
+    assignedProjectIds: agent.assignedProjectIds || [], activeProjectId: agent.activeProjectId,
+    runningCount: (agent.runningJobs || []).length, currentWorkplanId: agent.currentWorkplanId,
+    active, history: (agent.history || []).slice(-2),
   })));
   if (!shouldRender(root, sig)) return;
   preserveUiState(root, () => {
@@ -926,9 +1342,87 @@ function renderAgents(agents) {
     if (!list.length) { root.innerHTML = '<span class="empty">Belum ada agent terhubung.</span>'; return; }
     for (const { agent, active } of list) {
       const item = document.createElement("div");
-      item.className = "agent-roster-item";
-      const history = (agent.history || []).slice(-3).reverse().map((h) => `${esc(h.tool)}: ${esc(h.summary)} · ${ago(h.at)}`).join("<br>");
-      item.innerHTML = `<div class="agent-roster-head"><span class="agent-roster-name">${esc(agent.label || agent.id)}</span><span class="mcp-tag ${active ? "ok" : ""}">${active ? "aktif" : "idle"}</span></div><div class="agent-roster-meta">${esc(agent.id)} · ${esc(agent.statusLabel || agent.phase || "idle")}${agent.currentWorkplanId ? " · workplan " + esc(agent.currentWorkplanId.slice(0,8)) : ""}</div>${history ? `<div class="agent-roster-history">${history}</div>` : ""}`;
+      item.className = "agent-roster-item" + (agent.revoked ? " revoked" : "");
+      const displayName = agent.customAlias || agent.autoAlias || agent.label || agent.id;
+      const badgeCls = agent.revoked ? "" : active ? "ok" : "";
+      const badgeTxt = agent.revoked ? "dicabut" : active ? "aktif" : "idle";
+      const assigned = (agent.assignedProjectIds || []).map((pid) => {
+        const p = projectsCache.find((x) => x.id === pid);
+        const nm = p ? p.name : pid.slice(0, 6);
+        return `<span class="agent-chip${agent.activeProjectId === pid ? " active" : ""}">${esc(nm)}</span>`;
+      }).join("");
+      const runningTxt = (agent.runningJobs || []).length ? ` · ${agent.runningJobs.length} task berjalan` : "";
+      const history = (agent.history || []).slice(-2).reverse().map((h) => `${esc(h.tool)}: ${esc(h.summary)} · ${ago(h.at)}`).join("<br>");
+      item.innerHTML = `<div class="agent-roster-head"><span class="agent-roster-name">${esc(displayName)}</span><span class="mcp-tag ${badgeCls}">${badgeTxt}</span></div>
+        <div class="agent-roster-meta">${esc(agent.id)}${runningTxt}${agent.currentWorkplanId ? " · wp " + esc(agent.currentWorkplanId.slice(0, 8)) : ""}</div>
+        ${assigned ? `<div class="agent-roster-chips">${assigned}</div>` : ""}
+        <div class="agent-roster-actions"></div>
+        ${history ? `<div class="agent-roster-history">${history}</div>` : ""}`;
+      const act = item.querySelector(".agent-roster-actions");
+      if (!agent.revoked) {
+        const aliasBtn = document.createElement("button");
+        aliasBtn.type = "button"; aliasBtn.className = "btn sm"; aliasBtn.textContent = "Alias";
+        aliasBtn.onclick = () => openAliasModal(agent);
+        const assignBtn = document.createElement("button");
+        assignBtn.type = "button"; assignBtn.className = "btn sm"; assignBtn.textContent = "Atur Project";
+        assignBtn.onclick = () => openAssignModal(agent);
+        act.append(aliasBtn, assignBtn);
+        if (agent.id !== "static:shared") {
+          const revBtn = document.createElement("button");
+          revBtn.type = "button"; revBtn.className = "btn sm danger"; revBtn.textContent = "Cabut";
+          revBtn.onclick = () => openModal({
+            icon: "!",
+            title: `Cabut akses ${displayName}?`,
+            sub: `Principal: ${agent.id}`,
+            bullets: [
+              "Kredensial OAuth / token milik agent ini dicabut dan tidak bisa dipakai lagi.",
+              "Assignment project dan persetujuan pending miliknya dihapus/ditolak.",
+              "Workplan yang berhenti tetap bisa dilanjutkan agent lain melalui handoff.",
+            ],
+            okText: "Cabut akses",
+            okClass: "btn danger",
+            onConfirm: async () => {
+              try {
+                await api("/api/agents/" + encodeURIComponent(agent.id) + "/revoke", { method: "POST", body: "{}" });
+                if (selectedAgentId === agent.id) setSelectedAgent("");
+                await loadAgents();
+                await loadProjects();
+                refreshSide();
+              } catch (e) {
+                if (e?.error === "AGENT_BUSY") {
+                  openModal({
+                    icon: "!",
+                    title: "Agent masih menjalankan task",
+                    sub: String(e.message || ""),
+                    bullets: ["Cabut paksa akan membatalkan task yang sedang berjalan."],
+                    okText: "Cabut paksa",
+                    okClass: "btn danger",
+                    onConfirm: async () => {
+                      await api("/api/agents/" + encodeURIComponent(agent.id) + "/revoke", { method: "POST", body: JSON.stringify({ force: true }) });
+                      await loadAgents();
+                      refreshSide();
+                    },
+                  });
+                } else {
+                  openNotice("Gagal mencabut akses", String(e?.message || e?.error || e));
+                }
+              }
+            },
+          });
+          act.appendChild(revBtn);
+        }
+      } else {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button"; delBtn.className = "btn sm danger"; delBtn.textContent = "Hapus";
+        delBtn.onclick = async () => {
+          try {
+            await api("/api/agents/" + encodeURIComponent(agent.id), { method: "DELETE" });
+            if (selectedAgentId === agent.id) setSelectedAgent("");
+            await loadAgents();
+          } catch (e) { openNotice("Gagal menghapus profil", String(e?.message || e?.error || e)); }
+        };
+        act.appendChild(delBtn);
+      }
       root.appendChild(item);
     }
   }, { extraPanels: [$(".right-panel")] });
@@ -976,9 +1470,10 @@ async function renderCheckpoints() {
 }
 async function renderActivity() {
   try {
-    const a = await api("/api/activity?limit=30");
+    const qs = agentQuery();
+    const a = await api("/api/activity?limit=30" + (qs ? "&" + qs : ""));
     const actEl = $("#activity");
-    if (!shouldRender(actEl, JSON.stringify(a.entries))) return;
+    if (!shouldRender(actEl, JSON.stringify({ agentId: selectedAgentId, entries: a.entries }))) return;
     preserveUiState(actEl, () => {
       actEl.innerHTML = a.entries.slice().reverse().map((e) => {
         const pending = e.executionStatus === "running" || e.executionStatus === "incomplete";
@@ -986,8 +1481,9 @@ async function renderActivity() {
         const color = pending ? "var(--mut)" : e.ok ? "var(--ok-t)" : "var(--bad-t)";
         const state = e.executionStatus ? ` · ${esc(e.executionStatus)}${e.exitCode != null ? ` · exit ${e.exitCode}` : ""}` : "";
         const command = e.command ? ` · ${esc(e.command)}` : "";
-        const title = [e.tool, e.command, e.evidenceSummary].filter(Boolean).join(" · ");
-        return `<div title="${esc(title)}"><span style="color:${color}">${icon}</span> <span class="faint">[${esc(e.source)}]</span> ${esc(e.tool)}${state}${command} <span class="faint">${e.durationMs}ms</span></div>`;
+        const who = e.agentLabel ? ` [${esc(e.agentLabel)}]` : "";
+        const title = [e.tool, e.agentLabel || e.agentId, e.command, e.evidenceSummary].filter(Boolean).join(" · ");
+        return `<div title="${esc(title)}"><span style="color:${color}">${icon}</span> <span class="faint">[${esc(e.source)}]${who}</span> ${esc(e.tool)}${state}${command} <span class="faint">${e.durationMs}ms</span></div>`;
       }).join("") || '<span class="empty">(kosong)</span>';
     }, { extraPanels: [$(".right-panel")] });
   } catch (e) {}
@@ -1023,7 +1519,8 @@ async function renderConnection() {
 }
 async function renderWorkplan() {
   try {
-    const wp = await api("/api/workplan");
+    const qs = agentQuery();
+    const wp = await api("/api/workplan" + (qs ? "?" + qs : ""));
     const projEl = $("#wpProject");
     const stEl = $("#wpStatus");
     const body = $("#workplanBody");
@@ -1038,6 +1535,7 @@ async function renderWorkplan() {
       aborted: ["Dibatalkan", ""],
     };
     const hist = Array.isArray(wp.history) ? wp.history : [];
+    const actives = Array.isArray(wp.actives) ? wp.actives : [];
     const a = wp.active;
     const verifyTxt = a ? (a.lastVerify ? (a.lastVerify.ok ? "verify ok" : "verify gagal") : "verify belum") : "";
     const reasonTxt = a?.freezeReason ? ` · ${esc(a.freezeReason)}` : "";
@@ -1074,14 +1572,26 @@ async function renderWorkplan() {
         }).join("")}</div></details>`
       : "";
     if (!a) {
-      stEl.textContent = "Kosong";
-      stEl.className = "wp-badge";
+      const multiActiveHtml = !selectedAgentId && actives.length > 1
+        ? `<div class="wp-others">${actives.map((w) => {
+            const doneC = (w.steps || []).filter((s) => s.status === "done" || s.status === "skipped").length;
+            const totC = (w.steps || []).length;
+            const [lbl, cls] = statusMap[w.status] || [w.status, ""];
+            const owner = w.assignedAgent || w.lastAgent || "agent";
+            return `<div class="wp-other-row" data-wp-agent="${esc(owner)}"><div style="min-width:0;overflow:hidden"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.label)}</div><div class="faint">${esc(owner)} · ${doneC}/${totC} step</div></div><span class="wp-badge ${esc(cls)}">${esc(lbl)}</span></div>`;
+          }).join("")}</div>`
+        : "";
+      stEl.textContent = actives.length > 1 && !selectedAgentId ? `${actives.length} aktif` : "Kosong";
+      stEl.className = "wp-badge" + (actives.length > 1 && !selectedAgentId ? " in_progress" : "");
       preserveUiState(body, () => {
         body.className = "small";
         body.style.display = "";
         body.style.flexDirection = "";
         body.style.gap = "";
-        body.innerHTML = `<div class="empty">Belum ada workplan aktif untuk project ini.</div>${histHtml}`;
+        body.innerHTML = (multiActiveHtml || `<div class="empty">Belum ada workplan aktif${selectedAgentId ? " untuk agent ini" : " untuk project ini"}.</div>`) + histHtml;
+        body.querySelectorAll("[data-wp-agent]").forEach((row) => {
+          row.onclick = () => setSelectedAgent(row.getAttribute("data-wp-agent") || "");
+        });
       }, { extraPanels: [$(".right-panel")] });
       return;
     }
@@ -1435,12 +1945,48 @@ async function renderMcpServers(opts = {}) {
     }
   };
 })();
+const EXECUTION_MODE_DETAILS = {
+  "autonomous-safe": "Menjalankan operasi rutin dan perintah yang diklasifikasikan aman secara otomatis. Perintah risky meminta persetujuan pertama kali lalu diingat per tool; pola berbahaya tetap ditolak.",
+  "autonomous-developer": "Mengizinkan workflow developer yang aman, termasuk chaining shell aman. Perintah risky meminta persetujuan pertama kali lalu diingat per tool; pola destruktif/berbahaya tetap ditolak. Ini bukan sandbox OS.",
+  "restricted-operations": "Operasi yang mengubah file, menjalankan task/perintah, atau mengubah state meminta persetujuan pertama kali lalu diingat per tool di project ini (dapat dicabut kapan saja). Kontrol aman seperti membatalkan task tetap tersedia."
+};
+function renderExecutionMode(data) {
+  const select = $("#executionMode");
+  if (!select) return;
+  select.value = data.mode;
+  $("#executionModeHelp").textContent = EXECUTION_MODE_DETAILS[data.mode] || "";
+  const warning = $("#executionWarning");
+  warning.hidden = !data.warning;
+  warning.textContent = data.warning || "";
+}
+async function refreshExecutionMode() {
+  try { renderExecutionMode(await api("/api/execution")); }
+  catch (e) { $("#executionModeHelp").textContent = "Mode eksekusi tidak dapat dimuat: " + e.message; }
+}
+$("#executionMode")?.addEventListener("change", (event) => {
+  $("#executionModeHelp").textContent = EXECUTION_MODE_DETAILS[event.target.value] || "";
+});
+$("#saveExecutionModeBtn")?.addEventListener("click", async () => {
+  const button = $("#saveExecutionModeBtn");
+  button.disabled = true;
+  try {
+    await api("/api/execution", { method: "PUT", body: JSON.stringify({ mode: $("#executionMode").value }) });
+    await refreshExecutionMode();
+    button.textContent = "Tersimpan";
+    setTimeout(() => { button.textContent = "Simpan Mode"; button.disabled = false; }, 1200);
+  } catch (e) {
+    button.disabled = false;
+    openNotice("Gagal menyimpan mode", e.message);
+  }
+});
 async function refreshSide() {
   try { renderApprovals(await api("/api/approvals")); } catch (e) {}
+  await refreshExecutionMode();
   await renderOauthPending();
   await renderWorkplan();
   await renderMcpServers();
   await renderCheckpoints();
+  await refreshUpdate();
   await renderActivity();
   await renderConnection();
 }
@@ -1466,10 +2012,15 @@ function statusLabel(st) {
   return st === "running" ? "Berjalan" : st === "done" ? "Selesai" : st === "failed" ? "Gagal" : st === "timeout" ? "Timeout" : st === "cancelled" ? "Dibatalkan" : "Antre";
 }
 function statusClass(st) { return "st-" + (st === "done" ? "done" : st === "failed" ? "failed" : st === "timeout" ? "timeout" : st === "cancelled" ? "cancelled" : "running"); }
+function filteredJobs() {
+  const all = [...jobs.values()];
+  return selectedAgentId ? all.filter((j) => j.agentId === selectedAgentId) : all;
+}
 function selectedJob() {
-  if (selectedJobId && jobs.has(selectedJobId)) return jobs.get(selectedJobId);
+  const list = filteredJobs();
+  if (selectedJobId && list.some((j) => j.id === selectedJobId)) return jobs.get(selectedJobId);
   let latest = null;
-  for (const j of jobs.values()) if (!latest || j.startedAt > latest.startedAt) latest = j;
+  for (const j of list) if (!latest || j.startedAt > latest.startedAt) latest = j;
   return latest;
 }
 function renderJobLine() {
@@ -1508,10 +2059,10 @@ function renderTerminal() {
 }
 function renderTasks() {
   const list = $("#taskList");
-  const arr = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt);
+  const arr = filteredJobs().sort((a, b) => b.startedAt - a.startedAt);
   preserveUiState(list, () => {
     if (!arr.length) {
-      list.innerHTML = '<div class="task-empty">Belum ada task pada sesi ini. Task yang dijalankan agent akan muncul di sini.</div>';
+      list.innerHTML = `<div class="task-empty">Belum ada task${selectedAgentId ? " untuk agent ini" : " pada sesi ini"}. Task yang dijalankan agent akan muncul di sini.</div>`;
       return;
     }
     list.innerHTML = "";
@@ -1519,9 +2070,10 @@ function renderTasks() {
       const row = document.createElement("div");
       row.className = "task-row" + (j.status === "running" ? " running" : "");
       const dur = j.endedAt ? j.endedAt - j.startedAt : Date.now() - j.startedAt;
+      const agentTag = j.agentLabel ? ` [${esc(j.agentLabel)}]` : "";
       row.innerHTML =
         `<span class="dot ${j.status === "running" ? "acc" : j.status === "failed" ? "bad" : j.status === "timeout" ? "mid" : j.status === "cancelled" ? "" : "on"}"></span>
-         <span class="t-name" title="${esc(j.name)}">${esc(prettyName(j.name))}</span>
+         <span class="t-name" title="${esc(j.name + agentTag)}">${esc(prettyName(j.name))}${agentTag ? `<span class="faint">${agentTag}</span>` : ""}</span>
          <span class="t-cmd" title="${esc(jobCommand(j))}">${esc(jobCommand(j))}</span>
          <span class="t-status ${statusClass(j.status)}">${statusLabel(j.status)}</span>
          <span class="t-dur">${fmtDur(dur)}</span>
@@ -1953,6 +2505,177 @@ $("#connectApply").onclick = async () => {
   }
 };
 
+
+/* ---------------- local update (build & apply, tanpa restart tunnel) ---------------- */
+let updateState = null;
+function renderUpdate(st) {
+  updateState = st;
+  const badge = $("#updateBadge");
+  const statusEl = $("#updateStatus");
+  const metaEl = $("#updateMeta");
+  const blockersEl = $("#updateBlockers");
+  const buildBtn = $("#updateBuildApplyBtn");
+  const applyBtn = $("#updateApplyBtn");
+  const autoChk = $("#updateAutoApply");
+  if (!statusEl) return;
+  const s = st || {};
+  const status = s.status || "idle";
+  const labels = {
+    idle: "Idle",
+    checking: "Mengecek",
+    building: "Build...",
+    waiting_idle: "Menunggu idle",
+    ready_to_apply: "Siap diterapkan",
+    restarting: "Menerapkan...",
+    applied: "Diterapkan",
+    failed: "Gagal",
+  };
+  if (badge) {
+    badge.textContent = labels[status] || status;
+    badge.className = "count" + (status === "failed" ? " err" : (status === "waiting_idle" ? " warn" : ""));
+  }
+  statusEl.textContent = s.message || "-";
+  statusEl.style.color = status === "failed" ? "#F85149" : status === "waiting_idle" ? "#D29922" : status === "building" || status === "restarting" ? "#58A6FF" : "var(--mut)";
+  const meta = [];
+
+  if (s.lastBuiltAt) meta.push("build: " + ago(s.lastBuiltAt));
+  if (s.lastAppliedAt) meta.push("apply: " + ago(s.lastAppliedAt));
+  if (s.build?.distMtimeMs) meta.push("dist: " + new Date(s.build.distMtimeMs).toLocaleString("id-ID"));
+  metaEl.textContent = meta.join(" ? ");
+  const reasons = Array.isArray(s.blockedReasons) ? s.blockedReasons : [];
+  blockersEl.textContent = reasons.length ? ("Diblokir: " + reasons.join(", ") + " (update tidak akan diterapkan selama task/chat berjalan)") : "";
+  if (buildBtn) buildBtn.disabled = status === "building" || status === "restarting";
+  if (applyBtn) applyBtn.disabled = !(s.pendingApply && s.build?.ok === true) || status === "building" || status === "restarting";
+  if (autoChk && typeof s.autoApplyWhenIdle === "boolean") autoChk.checked = s.autoApplyWhenIdle;
+}
+async function refreshUpdate() {
+  try { renderUpdate(await api("/api/update/status")); } catch (e) { /* ignore */ }
+}
+$("#updateBuildApplyBtn")?.addEventListener("click", async () => {
+  const btn = $("#updateBuildApplyBtn");
+  if (btn) btn.disabled = true;
+  try {
+    renderUpdate({ status: "checking", message: "Memeriksa build lokal (langsung terapkan bila build sudah ada)..." });
+    const st = await api("/api/update/build-apply", { method: "POST", body: JSON.stringify({ requestedBy: "ui" }) });
+    renderUpdate(st);
+  } catch (e) {
+    renderUpdate({ status: "failed", message: "Gagal build/apply: " + (e?.message || e) });
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+$("#updateApplyBtn")?.addEventListener("click", async () => {
+  try { renderUpdate(await api("/api/update/apply", { method: "POST", body: JSON.stringify({ requestedBy: "ui" }) })); }
+  catch (e) { renderUpdate({ status: "failed", message: "Gagal menerapkan: " + (e?.message || e) }); }
+});
+$("#updateCheckBtn")?.addEventListener("click", async () => {
+  try { renderUpdate(await api("/api/update/check", { method: "POST", body: "{}" })); }
+  catch (e) { /* ignore */ }
+});
+$("#updateAutoApply")?.addEventListener("change", async (e) => {
+  try { renderUpdate(await api("/api/update/auto-apply", { method: "POST", body: JSON.stringify({ enabled: !!e.target.checked }) })); } catch {}
+});
+$("#projectSelect")?.addEventListener("change", (e) => selectUiProject(e.target.value));
+$("#agentFilter")?.addEventListener("change", (e) => setSelectedAgent(e.target.value));
+$("#addProjectBtn")?.addEventListener("click", () => {
+  $("#addProjectPath").value = "";
+  $("#addProjectMsg").hidden = true;
+  $("#addProjectDlg").showModal();
+});
+$("#addProjectCancel")?.addEventListener("click", () => $("#addProjectDlg").close());
+$("#addProjectBrowse")?.addEventListener("click", async () => {
+  const btn = $("#addProjectBrowse");
+  const msg = $("#addProjectMsg");
+  btn.disabled = true; btn.textContent = "Memilih…"; msg.hidden = true;
+  try {
+    const r = await api("/api/fs/pick-folder");
+    if (r.path) $("#addProjectPath").value = r.path;
+  } catch (e) {
+    msg.textContent = "Dialog folder gagal: " + String(e?.message || e?.error || e);
+    msg.hidden = false;
+  } finally { btn.disabled = false; btn.textContent = "Pilih"; }
+});
+$("#addProjectSave")?.addEventListener("click", async () => {
+  const root = $("#addProjectPath").value.trim();
+  const msg = $("#addProjectMsg");
+  if (!root) { msg.textContent = "Isi path folder project terlebih dulu."; msg.hidden = false; return; }
+  try {
+    await api("/api/projects", { method: "POST", body: JSON.stringify({ root, selectUi: true }) });
+    $("#addProjectDlg").close();
+    selectedPath = null; selectedJobId = null; jobs.clear();
+    await loadProjects(); await loadProject(); await loadChanges(); await refreshSide(); await loadAgents();
+    renderTasks(); renderTerminal();
+  } catch (e) {
+    msg.textContent = String(e?.message || e?.error || e);
+    msg.hidden = false;
+  }
+});
+function confirmRemoveProject(target) {
+  if (!target) return;
+  openModal({
+    icon: "!",
+    title: `Hapus "${target.name}" dari registry?`,
+    sub: target.root,
+    bullets: [
+      "Hanya menghapus pendaftaran di DevBridge & assignment agent.",
+      "File project di disk TIDAK dihapus.",
+      ...(target.runningJobs > 0 ? [`Perhatian: ada ${target.runningJobs} job aktif di project ini.`] : []),
+    ],
+    okText: "Hapus dari registry",
+    okClass: "btn danger",
+    onConfirm: async () => {
+      try {
+        await api("/api/projects/" + encodeURIComponent(target.id), { method: "DELETE" });
+        await loadProjects();
+        await loadAgents();
+        if (target.uiSelected) {
+          await loadProject();
+          await loadChanges();
+          await refreshSide();
+        }
+      } catch (e) { openNotice("Gagal menghapus project", String(e?.message || e?.error || e)); }
+    },
+  });
+}
+async function openRemoveProjectModal() {
+  const dlg = $("#removeProjectDlg");
+  const list = $("#removeProjectList");
+  const msg = $("#removeProjectMsg");
+  if (!dlg || !list) return;
+  msg.hidden = true;
+  msg.textContent = "";
+  await loadProjects();
+  const canDelete = projectsCache.length > 1;
+  list.innerHTML = projectsCache.map((p) => `
+    <div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#0F1522">
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <b>${esc(p.name)}</b>
+          ${p.uiSelected ? '<span class="chip" style="height:18px;font-size:10px">Aktif di UI</span>' : ""}
+          ${p.runningJobs > 0 ? `<span class="chip" style="height:18px;font-size:10px;color:var(--warn)">${esc(p.runningJobs)} job</span>` : ""}
+        </div>
+        <div class="faint mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.root)}">${esc(p.root)}</div>
+      </div>
+      <button type="button" class="btn sm danger" data-rm-project="${esc(p.id)}" ${canDelete ? "" : "disabled"}>Hapus</button>
+    </div>`).join("") || '<div class="empty">Belum ada project terdaftar.</div>';
+  list.querySelectorAll("[data-rm-project]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = projectsCache.find((x) => x.id === btn.dataset.rmProject);
+      if (!target) return;
+      dlg.close();
+      confirmRemoveProject(target);
+    });
+  });
+  if (!canDelete) {
+    msg.textContent = "Project terakhir tidak dapat dihapus. Tambahkan project lain terlebih dahulu.";
+    msg.hidden = false;
+  }
+  dlg.showModal();
+}
+$("#removeProjectBtn")?.addEventListener("click", () => { openRemoveProjectModal(); });
+$("#removeProjectCancel")?.addEventListener("click", () => $("#removeProjectDlg").close());
+$("#assignCancel")?.addEventListener("click", () => $("#assignDlg").close());
+$("#aliasCancel")?.addEventListener("click", () => $("#aliasDlg").close());
 /* ---------------- SSE live updates ---------------- */
 try {
   const es = new EventSource("/api/events");
@@ -1963,18 +2686,22 @@ try {
       scheduleChanges();
       if (e.path === selectedPath) loadDiff(e.path, { preserveScroll: true });
     }
-    if (e.type === "agent.status") renderAgentStatus(e.status);
+    if (e.type === "agent.status") {
+      if (!selectedAgentId || !e.agentId || e.agentId === selectedAgentId) renderAgentStatus(e.status);
+    }
     if (e.type === "agents.updated") renderAgents(e.agents || []);
     if (e.type === "workplan.updated") renderWorkplan();
     if (e.type === "mcp.updated") renderMcpServers();
+    if (e.type === "update.status") renderUpdate(e.state || { status: e.status, message: e.detail });
     if (e.type === "task.started") {
-      upsertJob(e.jobId, { name: e.task || "Task", cmd: e.task || "", status: "running", startedAt: Date.now() });
+      upsertJob(e.jobId, { name: e.task || "Task", cmd: e.task || "", status: "running", startedAt: Date.now(), agentId: e.agentId, agentLabel: e.agentLabel });
       renderTasks(); renderTerminal();
     }
     if (e.type === "task.output") {
-      const j = upsertJob(e.jobId, {});
+      const j = upsertJob(e.jobId, { ...(e.agentId ? { agentId: e.agentId } : {}), ...(e.agentLabel ? { agentLabel: e.agentLabel } : {}) });
       j.output += e.chunk || "";
-      if (!selectedJobId || selectedJobId === e.jobId) {
+      const visible = !selectedAgentId || j.agentId === selectedAgentId;
+      if (visible && (!selectedJobId || selectedJobId === e.jobId)) {
         selectedJobId = e.jobId;
         appendTerminal(e.chunk || "");
         renderJobLine();
@@ -1994,12 +2721,374 @@ try {
   };
 } catch (e) {}
 
+/* ---------------- AI Analytics page (strictly read-only + JSON/CSV export) ---------------- */
+let currentView = "workbench";
+let analyticsTab = "overview";
+let analyticsReport = null;
+let analyticsLoading = false;
+
+function fmtBytes(n) {
+  const b = Number(n || 0);
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  return (b / 1048576).toFixed(2) + " MB";
+}
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString("id-ID");
+}
+function analyticsParams() {
+  const scope = $("#anScope")?.value || "project";
+  const range = $("#anRange")?.value || "7d";
+  const agentId = $("#anAgent")?.value || "";
+  const qs = new URLSearchParams({ scope, range });
+  if (agentId) qs.set("agentId", agentId);
+  return qs;
+}
+function syncAnalyticsAgentOptions(reportAgents) {
+  const sel = $("#anAgent");
+  if (!sel) return;
+  const cur = sel.value;
+  const map = new Map();
+  for (const a of agentsCache) map.set(a.id, a.customAlias || a.autoAlias || a.label || a.id);
+  for (const a of (reportAgents || [])) if (!map.has(a.agentId)) map.set(a.agentId, a.alias || a.agentId);
+  const items = [...map.entries()];
+  const sig = JSON.stringify(items);
+  if (sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    sel.innerHTML = `<option value="">Semua agent</option>` + items.map(([id, nm]) => `<option value="${esc(id)}">${esc(nm)}</option>`).join("");
+  }
+  sel.value = cur;
+}
+function renderTimelineSvg(points) {
+  if (!points || !points.length) return `<div class="empty">Belum ada aktivitas tool pada rentang waktu ini.</div>`;
+  const W = 760, H = 165, padL = 36, padR = 12, padT = 14, padB = 26;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const maxVal = Math.max(1, ...points.map((p) => p.calls));
+  const step = plotW / points.length;
+  const barW = Math.max(6, Math.min(28, step * 0.68));
+  const bars = points.map((p, i) => {
+    const x = padL + i * step + (step - barW) / 2;
+    const okH = Math.round(((p.calls - p.errors) / maxVal) * plotH);
+    const errH = Math.round((p.errors / maxVal) * plotH);
+    const totalH = okH + errH;
+    const yTop = padT + plotH - totalH;
+    const yOk = padT + plotH - okH;
+    const showLbl = points.length <= 12 || i % Math.ceil(points.length / 10) === 0 || i === points.length - 1;
+    const title = `${p.bucket}: ${p.calls} call (${p.errors} error, ${fmtBytes(p.outputBytes)})`;
+    return `<g>
+      <title>${esc(title)}</title>
+      ${okH > 0 ? `<rect x="${x.toFixed(1)}" y="${yOk.toFixed(1)}" width="${barW.toFixed(1)}" height="${okH}" rx="2" fill="#5B8DEF" opacity="0.88" />` : ""}
+      ${errH > 0 ? `<rect x="${x.toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${errH}" rx="2" fill="#F85149" opacity="0.92" />` : ""}
+      ${showLbl ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="#6E7A8A" font-size="9" font-family="Consolas,monospace">${esc(p.label)}</text>` : ""}
+    </g>`;
+  }).join("");
+  return `<svg class="an-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik tren pemanggilan tool AI">
+    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#1F2A3C" />
+    <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#1F2A3C" />
+    <text x="${padL - 5}" y="${padT + 8}" text-anchor="end" fill="#6E7A8A" font-size="9" font-family="Consolas,monospace">${maxVal}</text>
+    <text x="${padL - 5}" y="${padT + plotH}" text-anchor="end" fill="#6E7A8A" font-size="9" font-family="Consolas,monospace">0</text>
+    ${bars}
+  </svg>`;
+}
+function renderAnalyticsContent() {
+  const root = $("#anContent");
+  if (!root) return;
+  if (!analyticsReport) {
+    root.innerHTML = `<div class="empty">${analyticsLoading ? "Memuat data AI Analytics…" : "Belum ada data."}</div>`;
+    return;
+  }
+  const r = analyticsReport;
+  const o = r.overview;
+  const metaBar = `<div class="an-disclaimer">
+    <span>${esc(r.meta.disclaimer)}</span>
+    <span class="mono">Cakupan: ${r.meta.scope === "all" ? `Semua (${r.meta.projectCount} project)` : esc(r.meta.projects[0]?.name || "-")} · Diperbarui ${esc(ago(r.meta.generatedAt))}</span>
+  </div>`;
+
+  let bodyHtml = "";
+  if (analyticsTab === "overview") {
+    const rateCls = o.successRate >= 90 ? "ok" : o.successRate >= 70 ? "warn" : "bad";
+    const verCls = o.verifyTotal === 0 ? "" : o.verifyPassRate >= 85 ? "ok" : o.verifyPassRate >= 60 ? "warn" : "bad";
+    bodyHtml = `
+      <div class="an-kpis">
+        <div class="an-kpi"><div class="an-kpi-lbl">Total Tool Call AI</div><div class="an-kpi-val acc">${fmtNum(o.totalCalls)}</div><div class="an-kpi-sub">sukses ${fmtNum(o.successCalls)} · error ${fmtNum(o.errorCalls)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Success Rate</div><div class="an-kpi-val ${rateCls}">${o.successRate}%</div><div class="an-kpi-sub">rata-rata ${fmtNum(o.avgDurationMs)}ms · p95 ${fmtNum(o.p95DurationMs)}ms</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Est. Konteks MCP</div><div class="an-kpi-val">${fmtNum(o.estContextTokens)}</div><div class="an-kpi-sub">in ${fmtBytes(o.totalInputBytes)} · out ${fmtBytes(o.totalOutputBytes)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Agent Terpantau</div><div class="an-kpi-val">${fmtNum(o.activeAgents)} / ${fmtNum(o.totalAgentsSeen)}</div><div class="an-kpi-sub">aktif (5 mnt) / total profil</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Workplan</div><div class="an-kpi-val">${fmtNum(o.workplansCompleted)} selesai</div><div class="an-kpi-sub">aktif ${o.workplansActive} · terhenti ${o.workplansInterrupted}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Verifikasi Pass</div><div class="an-kpi-val ${verCls}">${o.verifyTotal ? o.verifyPassRate + "%" : "–"}</div><div class="an-kpi-sub">${fmtNum(o.verifyTotal)} kali dijalankan</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Persetujuan</div><div class="an-kpi-val ${o.approvalsPending ? "warn" : ""}">${fmtNum(o.approvalsPending)} pending</div><div class="an-kpi-sub">✓ ${o.approvalsApproved} · ✗ ${o.approvalsDenied} · ⏱ ${o.approvalsTimeout}</div></div>
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Tren Aktivitas Tool AI (Biru: sukses · Merah: error)</span><span class="faint mono">${o.timeline.length} titik</span></div>
+        ${renderTimelineSvg(o.timeline)}
+      </div>
+      <div class="an-grid">
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Top Agent Paling Aktif</span><span class="faint">${r.agents.length} agent</span></div>
+          ${r.agents.length ? r.agents.slice(0, 5).map((a) => {
+            const pct = o.totalCalls ? Math.round((a.calls / o.totalCalls) * 100) : 0;
+            return `<div><div style="display:flex;justify-content:space-between;font-size:11px"><b>${esc(a.alias)}</b><span class="mono">${fmtNum(a.calls)} call · ${a.successRate}% · ~${fmtNum(a.estContextTokens)} tok</span></div><div class="an-bar-track"><div class="an-bar-fill" style="width:${pct}%"></div></div></div>`;
+          }).join("") : '<div class="empty">Belum ada aktivitas agent.</div>'}
+        </div>
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Top Tool Terbesar (Output Payload)</span><span class="faint">${r.tools.summary.distinctTools} tool</span></div>
+          ${r.tools.byTool.length ? [...r.tools.byTool].sort((a, b) => b.outputBytes - a.outputBytes).slice(0, 5).map((t) => {
+            const maxOut = Math.max(1, r.tools.summary.totalOutputBytes);
+            const pct = Math.round((t.outputBytes / maxOut) * 100);
+            return `<div><div style="display:flex;justify-content:space-between;font-size:11px"><span class="mono">${esc(t.tool)}</span><span class="mono">${fmtBytes(t.outputBytes)} (${fmtNum(t.calls)}x)</span></div><div class="an-bar-track"><div class="an-bar-fill warn" style="width:${pct}%"></div></div></div>`;
+          }).join("") : '<div class="empty">Belum ada pemanggilan tool.</div>'}
+        </div>
+      </div>`;
+  } else if (analyticsTab === "agents") {
+    bodyHtml = `
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Perbandingan Performa Agent / Model</span><span class="faint">${r.agents.length} agent</span></div>
+        <div class="an-table-wrap">
+          ${r.agents.length ? `<table class="an-table">
+            <thead><tr><th>Agent</th><th>Kredensial</th><th class="num">Calls</th><th class="num">Success</th><th class="num">Avg ms</th><th class="num">Payload (In/Out)</th><th class="num">Est. Token</th><th class="num">File</th><th class="num">Workplan</th><th class="num">Handoff</th><th class="num">Appr (✓/✗/⏱)</th><th>Project</th></tr></thead>
+            <tbody>${r.agents.map((a) => `<tr>
+              <td><b>${esc(a.alias)}</b>${a.revoked ? ' <span class="an-pill bad">dicabut</span>' : ""}<div class="faint mono" style="font-size:9px">${esc(a.agentId)}</div></td>
+              <td><span class="an-pill">${esc(a.credentialType)}</span></td>
+              <td class="num">${fmtNum(a.calls)}${a.errors ? ` <span style="color:var(--bad-t)">(${a.errors} err)</span>` : ""}</td>
+              <td class="num"><span class="an-pill ${a.successRate >= 90 ? "ok" : a.successRate >= 70 ? "warn" : "bad"}">${a.successRate}%</span></td>
+              <td class="num">${fmtNum(a.avgDurationMs)}</td>
+              <td class="num">${fmtBytes(a.inputBytes)} / ${fmtBytes(a.outputBytes)}</td>
+              <td class="num">~${fmtNum(a.estContextTokens)}</td>
+              <td class="num">${fmtNum(a.filesTouched)}</td>
+              <td class="num">${a.workplansCompleted}/${a.workplansTotal}${a.workplansInterrupted ? ` (${a.workplansInterrupted} int)` : ""}</td>
+              <td class="num">${fmtNum(a.handoffCount)}</td>
+              <td class="num">${a.approvalsApproved}/${a.approvalsDenied}/${a.approvalsTimeout}</td>
+              <td>${a.projects.length ? a.projects.map((p) => `<span class="agent-chip">${esc(p)}</span>`).join(" ") : '<span class="faint">-</span>'}</td>
+            </tr>`).join("")}</tbody>
+          </table>` : '<div class="empty">Belum ada data agent pada rentang waktu ini.</div>'}
+        </div>
+      </div>`;
+  } else if (analyticsTab === "tools") {
+    const ts = r.tools.summary;
+    const maxCalls = Math.max(1, ...r.tools.byTool.map((t) => t.calls));
+    bodyHtml = `
+      <div class="an-kpis">
+        <div class="an-kpi"><div class="an-kpi-lbl">Tool Dipakai</div><div class="an-kpi-val">${fmtNum(ts.distinctTools)}</div><div class="an-kpi-sub">internal ${fmtNum(ts.internalCalls)} · eksternal ${fmtNum(ts.externalCalls)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Mode Schema MCP</div><div class="an-kpi-val acc">${esc(ts.mcpToolMode)}</div><div class="an-kpi-sub">${ts.mcpToolMode === "compact" ? "hemat schema aktif" : "semua schema terekspos"}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Total Payload Wire</div><div class="an-kpi-val">${fmtBytes(ts.totalInputBytes + ts.totalOutputBytes)}</div><div class="an-kpi-sub">in ${fmtBytes(ts.totalInputBytes)} · out ${fmtBytes(ts.totalOutputBytes)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Est. Konteks MCP</div><div class="an-kpi-val">~${fmtNum(ts.estContextTokens)}</div><div class="an-kpi-sub">perkiraan payload ÷ 4</div></div>
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Rincian Penggunaan Tool &amp; Payload</span><span class="faint">${r.tools.byTool.length} tool</span></div>
+        <div class="an-table-wrap">
+          ${r.tools.byTool.length ? `<table class="an-table">
+            <thead><tr><th>Tool</th><th>Sumber</th><th class="num">Calls</th><th class="num">Error %</th><th class="num">Avg / Max ms</th><th class="num">In Bytes</th><th class="num">Out Bytes (Max)</th><th class="num">Est. Token</th></tr></thead>
+            <tbody>${r.tools.byTool.map((t) => `<tr>
+              <td><span class="mono">${esc(t.tool)}</span><div class="an-bar-track"><div class="an-bar-fill" style="width:${Math.round((t.calls / maxCalls) * 100)}%"></div></div></td>
+              <td>${t.isExternal ? `<span class="an-pill acc">ext:${esc(t.serverName || "")}</span>` : '<span class="an-pill">internal</span>'}</td>
+              <td class="num">${fmtNum(t.calls)}</td>
+              <td class="num">${t.errors ? `<span class="an-pill bad">${t.errorRate}% (${t.errors})</span>` : '<span class="an-pill ok">0%</span>'}</td>
+              <td class="num">${fmtNum(t.avgDurationMs)} / ${fmtNum(t.maxDurationMs)}</td>
+              <td class="num">${fmtBytes(t.inputBytes)}</td>
+              <td class="num">${fmtBytes(t.outputBytes)} <span class="faint">(${fmtBytes(t.maxOutputBytes)})</span></td>
+              <td class="num">~${fmtNum(t.estContextTokens)}</td>
+            </tr>`).join("")}</tbody>
+          </table>` : '<div class="empty">Belum ada pemanggilan tool.</div>'}
+        </div>
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Kode Error Terbanyak</span><span class="faint">${r.tools.topErrors.length} kode</span></div>
+        ${r.tools.topErrors.length ? `<table class="an-table"><thead><tr><th>Kode Error</th><th class="num">Jumlah</th><th>Tool Terdampak</th></tr></thead><tbody>${r.tools.topErrors.map((e) => `<tr><td class="mono" style="color:var(--bad-t)">${esc(e.code)}</td><td class="num">${fmtNum(e.count)}</td><td class="mono">${esc(e.topTools.join(", "))}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Tidak ada error pada rentang waktu ini.</div>'}
+      </div>`;
+  } else if (analyticsTab === "workplans") {
+    const ws = r.workplans.summary;
+    bodyHtml = `
+      <div class="an-kpis">
+        <div class="an-kpi"><div class="an-kpi-lbl">Workplan Aktif</div><div class="an-kpi-val acc">${fmtNum(ws.activeCount)}</div><div class="an-kpi-sub">dijeda ${ws.pausedCount} · terhenti ${ws.interruptedCount}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Selesai / Completion</div><div class="an-kpi-val ok">${ws.completionRate}%</div><div class="an-kpi-sub">selesai ${ws.completedCount} · batal ${ws.abortedCount}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Total Handoff</div><div class="an-kpi-val">${fmtNum(ws.totalHandoffs)}</div><div class="an-kpi-sub">rata-rata ${ws.avgHandoffs} per workplan</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Checkpoint &amp; Restore</div><div class="an-kpi-val">${fmtNum(ws.checkpointCount)}</div><div class="an-kpi-sub">restore dilakukan: ${fmtNum(ws.checkpointRestores)}x</div></div>
+      </div>
+      <div class="an-grid">
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Alasan Terhenti / Freeze</span></div>
+          ${r.workplans.freezeReasons.length ? r.workplans.freezeReasons.map((f) => `<div style="display:flex;justify-content:space-between;font-size:11px"><span class="mono">${esc(f.reason)}</span><span class="an-pill warn">${fmtNum(f.count)}</span></div>`).join("") : '<div class="empty">Belum ada workplan yang terhenti.</div>'}
+        </div>
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Langkah Terhambat (Blocked)</span><span class="faint">${r.workplans.blockedSteps.length}</span></div>
+          ${r.workplans.blockedSteps.length ? r.workplans.blockedSteps.map((b) => `<div style="font-size:11px;padding:4px 0;border-bottom:1px solid var(--line)"><b>${esc(b.stepTitle)}</b> <span class="faint">(${esc(b.projectName)} · ${esc(b.agent)})</span>${b.note ? `<div class="muted small">${esc(b.note)}</div>` : ""}</div>`).join("") : '<div class="empty">Tidak ada langkah blocked.</div>'}
+        </div>
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Workplan Terbaru</span><span class="faint">${r.workplans.recent.length} entri</span></div>
+        <div class="an-table-wrap">
+          ${r.workplans.recent.length ? `<table class="an-table">
+            <thead><tr><th>Workplan</th><th>Project</th><th>Agent</th><th>Status</th><th class="num">Step</th><th class="num">Handoff</th><th class="num">File</th><th>Verify</th><th>Diperbarui</th></tr></thead>
+            <tbody>${r.workplans.recent.map((w) => {
+              const cls = w.status === "completed" ? "ok" : w.status === "interrupted" ? "bad" : w.status === "paused" ? "warn" : "acc";
+              return `<tr>
+                <td><b>${esc(w.label)}</b>${w.freezeReason ? ` <span class="faint">(${esc(w.freezeReason)})</span>` : ""}</td>
+                <td>${esc(w.projectName)}</td>
+                <td>${esc(w.agent)}</td>
+                <td><span class="an-pill ${cls}">${esc(w.status)}</span></td>
+                <td class="num">${w.doneSteps}/${w.totalSteps}</td>
+                <td class="num">${w.handoffCount}</td>
+                <td class="num">${w.touchedFiles}</td>
+                <td>${w.verifyOk === null ? '<span class="faint">-</span>' : w.verifyOk ? '<span class="an-pill ok">ok</span>' : '<span class="an-pill bad">gagal</span>'}</td>
+                <td class="faint">${esc(ago(w.updatedAt))}</td>
+              </tr>`;
+            }).join("")}</tbody>
+          </table>` : '<div class="empty">Belum ada riwayat workplan.</div>'}
+        </div>
+      </div>`;
+  } else if (analyticsTab === "quality") {
+    const q = r.quality;
+    const fm = q.fileMutations;
+    bodyHtml = `
+      <div class="an-kpis">
+        <div class="an-kpi"><div class="an-kpi-lbl">Verifikasi Pass Rate</div><div class="an-kpi-val ${q.verify.total ? (q.verify.passRate >= 85 ? "ok" : "warn") : ""}">${q.verify.total ? q.verify.passRate + "%" : "–"}</div><div class="an-kpi-sub">✓ ${q.verify.passed} · ✗ ${q.verify.failed} (total ${q.verify.total})</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Mutasi File AI</div><div class="an-kpi-val">${fmtNum(fm.totalMutations)}</div><div class="an-kpi-sub">unik tersentuh di workplan: ${fmtNum(fm.uniqueFilesTouched)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">File Lock Aktif</div><div class="an-kpi-val">${fmtNum(q.fileLocks.activeCount)}</div><div class="an-kpi-sub">konflik eksternal tercatat: ${fmtNum(q.fileLocks.conflictEvents)}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Diagnostics Aktif</div><div class="an-kpi-val ${q.recentDiagnostics.length ? "bad" : "ok"}">${fmtNum(q.recentDiagnostics.length)}</div><div class="an-kpi-sub">cache tsc/verifikasi terakhir</div></div>
+      </div>
+      <div class="an-grid">
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Hasil Verifikasi per Level</span></div>
+          ${q.verify.byLevel.length ? q.verify.byLevel.map((v) => {
+            const pct = v.total ? Math.round((v.passed / v.total) * 100) : 0;
+            return `<div><div style="display:flex;justify-content:space-between;font-size:11px"><b class="mono">${esc(v.level)}</b><span class="mono">✓ ${v.passed} · ✗ ${v.failed} (${pct}%)</span></div><div class="an-bar-track"><div class="an-bar-fill ${pct >= 80 ? "ok" : "bad"}" style="width:${pct}%"></div></div></div>`;
+          }).join("") : '<div class="empty">Belum ada verifikasi tercatat.</div>'}
+        </div>
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Rincian Mutasi File</span></div>
+          <table class="an-table"><tbody>
+            <tr><td class="mono">str_replace</td><td class="num">${fmtNum(fm.str_replace)}</td></tr>
+            <tr><td class="mono">write_file</td><td class="num">${fmtNum(fm.write_file)}</td></tr>
+            <tr><td class="mono">write_binary_file</td><td class="num">${fmtNum(fm.write_binary_file)}</td></tr>
+            <tr><td class="mono">move_path</td><td class="num">${fmtNum(fm.move_path)}</td></tr>
+            <tr><td class="mono">delete_path</td><td class="num">${fmtNum(fm.delete_path)}</td></tr>
+          </tbody></table>
+        </div>
+      </div>
+      <div class="an-grid">
+        <div class="an-panel">
+          <div class="an-panel-title"><span>File Lock Aktif</span><span class="faint">${q.fileLocks.activeLocks.length}</span></div>
+          ${q.fileLocks.activeLocks.length ? q.fileLocks.activeLocks.map((l) => `<div style="display:flex;justify-content:space-between;font-size:11px;gap:8px"><span class="mono">${esc(l.path)}</span><span><span class="faint">${esc(l.projectName)}</span> ${l.hasConflict ? '<span class="an-pill bad">konflik</span>' : '<span class="an-pill ok">terkunci</span>'}</span></div>`).join("") : '<div class="empty">Tidak ada file lock aktif.</div>'}
+        </div>
+        <div class="an-panel">
+          <div class="an-panel-title"><span>Diagnostics Terakhir</span><span class="faint">${q.recentDiagnostics.length}</span></div>
+          ${q.recentDiagnostics.length ? q.recentDiagnostics.slice(0, 10).map((d) => `<div style="font-size:10px;padding:3px 0;border-bottom:1px solid var(--line)" class="mono"><span style="color:var(--bad-t)">${esc(d.file)}:${d.line}</span> ${esc(d.message)}</div>`).join("") : '<div class="empty">Diagnostics bersih.</div>'}
+        </div>
+      </div>`;
+  } else if (analyticsTab === "security") {
+    const s = r.security;
+    bodyHtml = `
+      <div class="an-kpis">
+        <div class="an-kpi"><div class="an-kpi-lbl">Approval</div><div class="an-kpi-val">${fmtNum(s.approvals.requested)}</div><div class="an-kpi-sub">✓ ${s.approvals.approved} · ✗ ${s.approvals.denied} · ⏱ ${s.approvals.timeout} · antre ${s.approvals.pendingNow}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Aksi Ditolak / Diblokir</div><div class="an-kpi-val ${s.riskBlocks.approvalDeniedCalls + s.riskBlocks.deniedPathCalls + s.riskBlocks.outsideRootCalls ? "bad" : "ok"}">${fmtNum(s.riskBlocks.approvalDeniedCalls + s.riskBlocks.deniedPathCalls + s.riskBlocks.outsideRootCalls)}</div><div class="an-kpi-sub">policy/risk ${s.riskBlocks.approvalDeniedCalls} · path ${s.riskBlocks.deniedPathCalls} · root ${s.riskBlocks.outsideRootCalls}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Eksekusi Perintah</div><div class="an-kpi-val">${fmtNum(s.shellUsage.run_shell + s.shellUsage.run_command + s.shellUsage.run_task)}</div><div class="an-kpi-sub">shell ${s.shellUsage.run_shell} · cmd ${s.shellUsage.run_command} · task ${s.shellUsage.run_task}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Kill Switch &amp; MCP Ext</div><div class="an-kpi-val ${s.riskBlocks.killSwitchActive ? "bad" : ""}">${s.riskBlocks.killSwitchActive ? "AKTIF" : "OFF"}</div><div class="an-kpi-sub">aktivasi ${s.riskBlocks.killSwitchActivations}x · MCP ext ${s.externalMcp.serversConnected}/${s.externalMcp.serversConfigured}</div></div>
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Panggilan MCP Eksternal per Server</span><span class="faint">${s.externalMcp.externalCalls} call</span></div>
+        ${s.externalMcp.byServer.length ? `<table class="an-table"><thead><tr><th>Server</th><th class="num">Calls</th><th class="num">Errors</th><th class="num">Output Bytes</th></tr></thead><tbody>${s.externalMcp.byServer.map((sv) => `<tr><td class="mono">${esc(sv.server)}</td><td class="num">${fmtNum(sv.calls)}</td><td class="num">${sv.errors ? `<span class="an-pill bad">${sv.errors}</span>` : "0"}</td><td class="num">${fmtBytes(sv.outputBytes)}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">Belum ada panggilan MCP eksternal.</div>'}
+      </div>
+      <div class="an-panel">
+        <div class="an-panel-title"><span>Kejadian Keamanan &amp; Persetujuan Terbaru</span><span class="faint">${s.recentEvents.length}</span></div>
+        <div class="an-table-wrap">
+          ${s.recentEvents.length ? `<table class="an-table">
+            <thead><tr><th>Waktu</th><th>Jenis</th><th>Project</th><th>Agent</th><th>Tool</th><th>Hasil</th><th>Detail</th></tr></thead>
+            <tbody>${s.recentEvents.map((ev) => {
+              const cls = ["approve", "approved", "OFF"].includes(ev.outcome) ? "ok" : ["timeout"].includes(ev.outcome) ? "warn" : "bad";
+              return `<tr><td class="faint mono">${esc(ago(ev.ts))}</td><td><span class="an-pill">${esc(ev.kind)}</span></td><td>${esc(ev.projectName)}</td><td>${esc(ev.agent)}</td><td class="mono">${esc(ev.tool)}</td><td><span class="an-pill ${cls}">${esc(ev.outcome)}</span></td><td class="faint mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(ev.detail || "")}">${esc(ev.detail || "-")}</td></tr>`;
+            }).join("")}</tbody>
+          </table>` : '<div class="empty">Belum ada kejadian keamanan/approval.</div>'}
+        </div>
+      </div>`;
+  }
+
+  preserveUiState(root, () => {
+    root.innerHTML = metaBar + bodyHtml;
+  });
+}
+async function loadAnalytics() {
+  if (analyticsLoading) return;
+  analyticsLoading = true;
+  const btn = $("#anRefreshBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Memuat…"; }
+  try {
+    analyticsReport = await api("/api/analytics?" + analyticsParams().toString());
+    syncAnalyticsAgentOptions(analyticsReport.agents);
+    renderAnalyticsContent();
+  } catch (e) {
+    const root = $("#anContent");
+    if (root) root.innerHTML = `<div class="empty" style="color:var(--bad-t)">Gagal memuat AI Analytics: ${esc(e?.message || e?.error || JSON.stringify(e))}</div>`;
+  } finally {
+    analyticsLoading = false;
+    if (btn) { btn.disabled = false; btn.textContent = "Refresh"; }
+  }
+}
+function exportAnalytics(format) {
+  const qs = analyticsParams();
+  qs.set("format", format);
+  const a = document.createElement("a");
+  a.href = "/api/analytics/export?" + qs.toString();
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+function setView(view, updateHash = true) {
+  const next = view === "analytics" ? "analytics" : "workbench";
+  currentView = next;
+  const isAn = next === "analytics";
+  $("#workbenchMain").hidden = isAn;
+  $("#analyticsPage").hidden = !isAn;
+  $("#navWorkbench").classList.toggle("active", !isAn);
+  $("#navWorkbench").setAttribute("aria-selected", String(!isAn));
+  $("#navAnalytics").classList.toggle("active", isAn);
+  $("#navAnalytics").setAttribute("aria-selected", String(isAn));
+  if (updateHash) {
+    const targetHash = isAn ? "#analytics" : "#workbench";
+    if (location.hash !== targetHash) history.replaceState(null, "", location.pathname + location.search + targetHash);
+  }
+  if (isAn) void loadAnalytics();
+}
+function setAnalyticsTab(tab) {
+  analyticsTab = tab;
+  document.querySelectorAll("[data-an-tab]").forEach((b) => {
+    const active = b.dataset.anTab === tab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  renderAnalyticsContent();
+}
+$("#navWorkbench")?.addEventListener("click", () => setView("workbench"));
+$("#navAnalytics")?.addEventListener("click", () => setView("analytics"));
+document.querySelectorAll("[data-an-tab]").forEach((b) => {
+  b.addEventListener("click", () => setAnalyticsTab(b.dataset.anTab));
+});
+$("#anScope")?.addEventListener("change", () => loadAnalytics());
+$("#anRange")?.addEventListener("change", () => loadAnalytics());
+$("#anAgent")?.addEventListener("change", () => loadAnalytics());
+$("#anRefreshBtn")?.addEventListener("click", () => loadAnalytics());
+$("#anExportJsonBtn")?.addEventListener("click", () => exportAnalytics("json"));
+$("#anExportCsvBtn")?.addEventListener("click", () => exportAnalytics("csv"));
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#analytics" && currentView !== "analytics") setView("analytics", false);
+  else if (location.hash !== "#analytics" && currentView === "analytics") setView("workbench", false);
+});
+window.addEventListener("keydown", (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey) return;
+  const tag = (e.target && e.target.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (e.key === "1") { e.preventDefault(); setView("workbench"); }
+  if (e.key === "2") { e.preventDefault(); setView("analytics"); }
+});
+
 setBottomTab("terminal");
+loadProjects();
 loadProject();
 loadChanges();
 refreshSide();
 loadAgentStatus(true);
 loadAgents();
+if (location.hash === "#analytics") setView("analytics", false);
 if (new URLSearchParams(location.search).get("connect") === "1") setTimeout(openConnect, 800);
 setInterval(refreshSide, 8000);
 setInterval(() => {

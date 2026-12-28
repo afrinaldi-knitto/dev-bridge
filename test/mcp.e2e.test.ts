@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
+import { policyForExecutionMode } from "../src/server/core/policy.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const devbridgeRoot = path.resolve(here, "..");
@@ -81,6 +82,7 @@ beforeAll(async () => {
   // Task typecheck deterministik memakai typescript dari devbridge sendiri (tanpa network).
   const tscBin = path.join(devbridgeRoot, "node_modules", "typescript", "bin", "tsc");
   await writeFile(path.join(workRoot, "devbridge.config.json"), JSON.stringify({
+    mcpToolMode: "full",
     tasks: {
       typecheck: { cmd: process.execPath, args: [tscBin, "--noEmit", "--pretty", "false", "-p", path.join(workRoot, "tsconfig.json")], timeoutMs: 120_000, parser: "tsc" },
     },
@@ -88,6 +90,10 @@ beforeAll(async () => {
   }), "utf8");
 
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
+  // Fixture ini menguji perilaku MCP pada mode autonomous, bukan fallback Restricted Operations.
+  started.ctx.executionMode = "autonomous-safe";
+  started.ctx.config.securityProfile = "safe";
+  started.ctx.policy.setModePolicy(policyForExecutionMode("autonomous-safe"));
   base = `http://127.0.0.1:${started.port}`;
   token = started.ctx.token;
 });
@@ -106,7 +112,7 @@ describe("MCP e2e", () => {
   it("tools/list memuat tool inti", async () => {
     const r = await rpc("tools/list", {});
     const names = (r.json.result.tools as any[]).map((t) => t.name);
-    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path", "list_agents", "list_file_locks", "acquire_file_lock", "release_file_lock", "resolve_file_lock_conflict", "handoff_workplan"]) {
+    for (const n of ["get_project_info", "get_project_context", "list_files", "read_file", "search", "str_replace", "write_file", "write_binary_file", "begin_binary_upload", "append_binary_chunk", "commit_binary_upload", "read_binary_file", "get_file_info", "register_task", "unregister_task", "run_task", "run_command", "run_shell", "get_task_output", "git_diff", "delete_path", "list_agents", "list_file_locks", "acquire_file_lock", "release_file_lock", "resolve_file_lock_conflict", "handoff_workplan", "list_ready_workplan_steps", "claim_next_workplan_step", "git_worktree_create", "git_worktree_list", "git_worktree_remove", "get_dependency_graph"]) {
       expect(names).toContain(n);
     }
   });
@@ -218,6 +224,8 @@ describe("MCP e2e", () => {
       expect(read.version).toMatch(/^[a-f0-9]{64}$/);
       const denied = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: ".env" } } }));
       expect(denied.error).toBe("DENIED_PATH");
+      expect(compact.ctx.policy.get("delete_path")).toBe("deny");
+      await expect(compact.ctx.policy.check("delete_path", "direct policy regression")).rejects.toMatchObject({ code: "APPROVAL_DENIED" });
       const policyDenied = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "delete_path", arguments: { path: "src/index.ts" } } }));
       expect(policyDenied.error).toBe("APPROVAL_DENIED");
 
@@ -300,7 +308,9 @@ describe("MCP e2e", () => {
     });
     expect(toolData(fixed2).error).toBeUndefined();
 
-    const run2 = toolData(await rpcWithApproval("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
+    // run_task sudah disetujui pemilik pada run1, jadi pemanggilan berikutnya tidak meminta approval ulang.
+    const run2 = toolData(await rpc("tools/call", { name: "run_task", arguments: { task: "typecheck", wait_seconds: 30 } }));
+    expect(started.ctx.policy.listPending()).toHaveLength(0);
     expect(run2.exitCode).toBe(0);
     expect(run2.diagnostics).toEqual([]);
   });

@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type Express, type Request, type Response } from "express";
-import { persistPolicy, persistProjectMcpServer, refreshMcpBridge, refreshProjectTasks, removeProjectMcpServer, switchProjectRoot, type Ctx } from "../context.js";
-import { McpServerDefSchema, McpServerNameSchema } from "../config/schema.js";
+import { decidePendingApproval, persistPolicy, revokeApprovedToolsForProject, updateExecutionMode, persistProjectMcpServer, refreshMcpBridge, refreshProjectTasks, removeProjectMcpServer, switchProjectRoot, type Ctx } from "../context.js";
+import { validApprovedToolKey } from "../auth/token.js";
+import { ExecutionMode, McpServerDefSchema, McpServerNameSchema } from "../config/schema.js";
 import { scanProjectMcpJson } from "../core/mcpRegistry.js";
 import {
   discoverHostMcpServers,
@@ -19,6 +20,8 @@ import {
 import { freshEnv, refreshFreshPath, resolveCommand } from "../core/commandEnv.js";
 import { GuardError, ToolError } from "../core/pathGuard.js";
 import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
+import { analyticsToCsv, buildAnalyticsReport, type AnalyticsRange, type AnalyticsScope } from "../core/analytics.js";
+import type { ProjectHost } from "../core/projectHost.js";
 import { mountMcp } from "../mcp/route.js";
 import { mountOAuth, originOf } from "./oauthRoutes.js";
 import { cloudflaredVersion } from "../tunnel/cloudflaredLocator.js";
@@ -44,10 +47,32 @@ function sendError(res: Response, e: unknown) {
 
 const ah = (fn: (req: Request, res: Response) => Promise<unknown>) => (req: Request, res: Response) => fn(req, res).catch((e) => sendError(res, e));
 
-export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?: HostMcpSourceDef[] } = {}): Express {
+export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?: HostMcpSourceDef[]; host?: ProjectHost } = {}): Express {
   const app = express();
   app.disable("x-powered-by");
   app.set("trust proxy", "loopback"); // hanya proxy lokal (cloudflared) yang dipercaya meneruskan X-Forwarded-*
+  const host = opts.host;
+  const baseCtx = ctx;
+  if (host) {
+    // Route UI membaca runtime project yang sedang dilihat operator (uiRuntime),
+    // bukan runtime default. Field bersama (tunnel/oauth/vault/bus) identik di semua runtime.
+    ctx = new Proxy(baseCtx, {
+      get(target, prop) {
+        const rt = host.uiRuntime() ?? target;
+        if (rt === ctx) {
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        }
+        const v = Reflect.get(rt, prop, rt);
+        return typeof v === "function" ? v.bind(rt) : v;
+      },
+      set(target, prop, value) {
+        const rt = host.uiRuntime() ?? target;
+        if (rt === ctx) return Reflect.set(target, prop, value, target);
+        return Reflect.set(rt, prop, value, rt);
+      },
+    }) as Ctx;
+  }
 
   // CORS hanya untuk rute publik (/mcp, /oauth, /.well-known) yang diamankan bearer/PKCE tanpa cookie,
   // sehingga ACAO:* aman. Validator "Add custom connector" di claude.ai memanggil dari browser:
@@ -78,14 +103,21 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     if (switchingProject && !isSwitch) return res.status(503).json({ error: "PROJECT_SWITCHING", message: "Project sedang berpindah; coba lagi sebentar." });
     if (isSwitch) return next();
     activeProjectRequests++;
+    ctx.httpInflight.count++;
     let released = false;
-    const release = () => { if (!released) { released = true; activeProjectRequests = Math.max(0, activeProjectRequests - 1); } };
+    const release = () => {
+      if (!released) {
+        released = true;
+        activeProjectRequests = Math.max(0, activeProjectRequests - 1);
+        ctx.httpInflight.count = Math.max(0, ctx.httpInflight.count - 1);
+      }
+    };
     res.once("finish", release);
     res.once("close", release);
     next();
   });
 
-  mountMcp(app, ctx);
+  mountMcp(app, baseCtx, host);
   // OAuth discovery/authorize/token juga harus bisa dijangkau klien cloud (Gemini)
   // lewat tunnel; rute UI/API lain tetap diblokir localOnly di bawah.
   mountOAuth(app, ctx, opts.launchKey);
@@ -95,6 +127,82 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
 
   const recordUi = (tool: string, ok: boolean, started: number, error?: string) =>
     ctx.activity.record({ source: "ui", tool, argsSummary: tool, ok, durationMs: Date.now() - started, error });
+
+  // ---- Projects (multi-project) ----
+  app.get("/api/projects", ah(async (_req, res) => {
+    if (!host) return res.json({ projects: [{ id: ctx.projectId, root: ctx.root, name: ctx.projectName, active: true, uiSelected: true }], uiProjectId: ctx.projectId });
+    const entries = host.runtimeEntries().map(({ entry, runtime }) => ({
+      ...entry,
+      active: !!runtime,
+      uiSelected: entry.id === host.uiProjectId,
+      runningJobs: runtime ? runtime.tasks.runningJobs().length : 0,
+      agents: host.agents.list().filter((a) => host.isAssigned(a.id, entry.id)).map((a) => a.id),
+    }));
+    res.json({ projects: entries, uiProjectId: host.uiProjectId, defaultProjectId: host.defaultProjectId });
+  }));
+  app.post("/api/projects", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const root = String(req.body?.root ?? "");
+    const { entry, runtime } = await host.addProjectByRoot(root);
+    if (req.body?.selectUi !== false) await host.setUiProject(entry.id);
+    ctx.activity.record({ source: "ui", tool: "project.add", argsSummary: entry.root, ok: true, durationMs: 0 });
+    res.json({ project: { ...entry, active: true, uiSelected: host.uiProjectId === entry.id }, root: runtime.root, projectId: runtime.projectId, name: runtime.projectName });
+  }));
+  app.post("/api/projects/select", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const id = String(req.body?.projectId ?? req.body?.id ?? "");
+    const runtime = await host.setUiProject(id);
+    res.json({ ok: true, uiProjectId: host.uiProjectId, root: runtime.root, projectId: runtime.projectId, name: runtime.projectName });
+  }));
+  app.delete("/api/projects/:id", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const removed = await host.removeProject(String(req.params.id ?? ""));
+    res.json({ ok: true, removed, uiProjectId: host.uiProjectId });
+  }));
+
+  // ---- Agents (isolasi per agent) ----
+  app.get("/api/agents", (_req, res) => {
+    const agents = ctx.agents.list({ includeRevoked: true }).map((a) => {
+      const assigned = host ? host.accessibleProjectIds(a.id) : [ctx.projectId];
+      const running = host ? host.allRunningJobs(a.id).filter((j) => j.agentId === a.id) : ctx.tasks.runningJobs(a.id).map((j) => ({ ...j, projectId: ctx.projectId, projectName: ctx.projectName }));
+      const workplans = host
+        ? assigned.flatMap((pid) => {
+            const rt = host.runtime(pid);
+            return rt ? rt.workplans.activesList(a.id).map((w) => ({ projectId: pid, projectName: rt.projectName, id: w.id, label: w.label, status: w.status, taskId: w.id })) : [];
+          })
+        : ctx.workplans.activesList(a.id).map((w) => ({ projectId: ctx.projectId, projectName: ctx.projectName, id: w.id, label: w.label, status: w.status, taskId: w.id }));
+      return { ...a, assignedProjectIds: assigned, activeProjectId: a.activeProjectId ?? (assigned.length === 1 ? assigned[0] : undefined), runningJobs: running, activeWorkplans: workplans };
+    });
+    res.json({ agents, currentAgentId: ctx.agents.current().id });
+  });
+  app.post("/api/agents/:id/alias", ah(async (req, res) => {
+    const id = decodeURIComponent(String(req.params.id ?? ""));
+    const alias = String(req.body?.alias ?? "");
+    const rec = host ? host.agents.setCustomAlias(id, alias) : ctx.agents.setCustomAlias(id, alias);
+    if (!rec) return res.status(404).json({ error: "NOT_FOUND", message: "Agent tidak ditemukan" });
+    res.json({ ok: true, agent: rec });
+  }));
+  app.post("/api/agents/:id/assign", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const id = decodeURIComponent(String(req.params.id ?? ""));
+    const projectIds = Array.isArray(req.body?.projectIds) ? req.body.projectIds.map((v: any) => String(v)) : [];
+    const activeProjectId = req.body?.activeProjectId ? String(req.body.activeProjectId) : undefined;
+    const result = host.assignProjects(id, projectIds, activeProjectId, { force: !!req.body?.force });
+    res.json({ ok: true, agentId: id, ...result });
+  }));
+  app.post("/api/agents/:id/revoke", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const id = decodeURIComponent(String(req.params.id ?? ""));
+    const result = await host.revokeAgent(id, { force: !!req.body?.force });
+    res.json({ ok: true, ...result });
+  }));
+  app.delete("/api/agents/:id", ah(async (req, res) => {
+    if (!host) throw new ToolError("NOT_SUPPORTED", "Mode multi-project belum aktif.");
+    const id = decodeURIComponent(String(req.params.id ?? ""));
+    if (host.allRunningJobs(id).some((j) => j.agentId === id)) throw new ToolError("AGENT_BUSY", "Agent masih menjalankan task.");
+    const removed = host.agents.removeProfile(id);
+    res.json({ ok: true, removed });
+  }));
 
   // ---- Project / files ----
   app.get("/api/project", ah(async (_req, res) => {
@@ -141,10 +249,44 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
   app.post("/api/tasks/jobs/:id/cancel", ah(async (req, res) => res.json({ cancelled: ctx.tasks.cancel(req.params.id!) })));
   app.get("/api/diagnostics", (_req, res) => res.json({ diagnostics: ctx.tasks.lastDiagnostics }));
 
+  // ---- Execution mode: satu pusat konfigurasi owner-level ----
+  app.get("/api/execution", (_req, res) => res.json({
+    projectId: ctx.projectId,
+    mode: ctx.executionMode,
+    securityProfile: ctx.config.securityProfile,
+    warning: ctx.executionWarning ?? null,
+    policy: ctx.policy.all(),
+    approvedTools: ctx.policy.listApprovedTools(),
+  }));
+  app.put("/api/execution", ah(async (req, res) => {
+    const parsed = ExecutionMode.safeParse(req.body?.mode);
+    if (!parsed.success) throw new ToolError("INVALID_ARGS", "mode eksekusi tidak valid");
+    const mode = await updateExecutionMode(ctx, parsed.data);
+    ctx.activity.record({ source: "ui", tool: "execution.mode", argsSummary: mode, ok: true, durationMs: 0 });
+    res.json({ ok: true, projectId: ctx.projectId, mode, securityProfile: ctx.config.securityProfile, policy: ctx.policy.all(), approvedTools: ctx.policy.listApprovedTools() });
+  }));
+
   // ---- Approvals / policy / kill switch ----
-  app.get("/api/approvals", (_req, res) => res.json({ pending: ctx.policy.listPending(), policy: ctx.policy.all(), killSwitch: ctx.policy.killSwitch }));
+  app.get("/api/approvals", (_req, res) => res.json({
+    pending: ctx.policy.listPending(),
+    approvedTools: ctx.policy.listApprovedTools(),
+    policy: ctx.policy.all(),
+    killSwitch: ctx.policy.killSwitch,
+  }));
   app.post("/api/approvals/clear", ah(async (_req, res) => res.json({ cleared: ctx.policy.clearPendingAll() })));
-  app.post("/api/approvals/:id", ah(async (req, res) => res.json({ decided: ctx.policy.decide(req.params.id!, req.body?.decision === "approve") })));
+  app.post("/api/approvals/revoke", ah(async (req, res) => {
+    const all = req.body?.all === true;
+    const tool = all ? undefined : String(req.body?.tool ?? "").trim();
+    if (!all && (!tool || !validApprovedToolKey(tool))) {
+      return res.status(400).json({ error: "INVALID_POLICY", message: `nama tool tidak valid: ${JSON.stringify(tool)}` });
+    }
+    const approvedTools = await revokeApprovedToolsForProject(ctx, tool);
+    res.json({ ok: true, approvedTools });
+  }));
+  app.post("/api/approvals/:id", ah(async (req, res) => {
+    const result = await decidePendingApproval(ctx, req.params.id!, req.body?.decision === "approve");
+    res.json(result);
+  }));
   app.put("/api/policy", ah(async (req, res) => {
     const tool = String(req.body?.tool ?? "");
     const value = String(req.body?.value ?? "");
@@ -173,7 +315,11 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     ctx.bus.emitEvent({ type: "checkpoint.created", id: snap.id });
     res.json({ checkpointId: snap.id, files: snap.files, skippedLarge: snap.skippedLarge });
   }));
-  app.post("/api/checkpoints/:id/restore", ah(async (req, res) => res.json(await ctx.checkpoints.restore(req.params.id!))));
+  app.post("/api/checkpoints/:id/restore", ah(async (req, res) => {
+    const r = await ctx.checkpoints.restore(req.params.id!);
+    ctx.analytics.record({ kind: "checkpoint_restore", tool: "ui.checkpoint_restore", ok: true, detail: req.params.id });
+    res.json(r);
+  }));
 
   // ---- Vault secret lokal (hanya nama yang terekspos; nilai TIDAK pernah dibaca balik lewat API) ----
   app.get("/api/vault", (_req, res) => res.json({ keys: ctx.vault.names() }));
@@ -197,16 +343,53 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
   app.get("/api/git/status", ah(async (_req, res) => res.json({ status: await gitStatus(ctx.root) })));
   app.get("/api/git/diff", ah(async (req, res) => res.json({ diff: await gitDiff(ctx.root, req.query.path ? String(req.query.path) : undefined, req.query.against ? String(req.query.against) : undefined) })));
 
-  // ---- Activity + status agent live (panel Tasks) ----
-  app.get("/api/activity", (req, res) => res.json({ entries: ctx.activity.list(Number(req.query.limit ?? 100)) }));
-  app.get("/api/agent-status", (_req, res) => res.json(ctx.agentStatus.snapshot()));
-  app.get("/api/agents", (_req, res) => res.json({ agents: ctx.agents.list() }));
+  // ---- Activity + status agent live (panel Tasks; mendukung filter ?agentId= untuk isolasi tampilan) ----
+  app.get("/api/activity", (req, res) => {
+    const agentId = typeof req.query.agentId === "string" && req.query.agentId.trim() ? req.query.agentId.trim() : undefined;
+    res.json({ entries: ctx.activity.list(Number(req.query.limit ?? 100), agentId ? { agentId } : undefined) });
+  });
+  app.get("/api/agent-status", (req, res) => {
+    const agentId = typeof req.query.agentId === "string" && req.query.agentId.trim() ? req.query.agentId.trim() : undefined;
+    res.json(ctx.agentStatus.snapshot(agentId));
+  });
   app.get("/api/file-locks", (_req, res) => res.json({ locks: ctx.fileLocks.list() }));
 
   // ---- Workplan & handoff per-project (READ-ONLY: hanya agent/lifecycle server yang boleh mengubah) ----
-  app.get("/api/workplan", ah(async (_req, res) => {
-    const snap = ctx.workplans.snapshot();
-    res.json({ ...snap, history: snap.history.slice(-5).reverse() });
+  app.get("/api/workplan", ah(async (req, res) => {
+    const agentId = typeof req.query.agentId === "string" && req.query.agentId.trim() ? req.query.agentId.trim() : undefined;
+    const snap = ctx.workplans.snapshot(agentId);
+    const history = agentId
+      ? snap.history.filter((h) => h.assignedAgent === agentId || h.lastAgent === agentId || h.createdByAgent === agentId)
+      : snap.history;
+    res.json({ ...snap, history: history.slice(-5).reverse() });
+  }));
+
+  // ---- AI Analytics (STRICTLY READ-ONLY: agregasi + ekspor JSON/CSV, tanpa mutasi) ----
+  const parseAnalyticsQuery = (req: Request) => ({
+    scope: (req.query.scope === "all" ? "all" : "project") as AnalyticsScope,
+    range: (["session", "24h", "7d", "30d", "all"].includes(String(req.query.range)) ? String(req.query.range) : "7d") as AnalyticsRange,
+    agentId: typeof req.query.agentId === "string" && req.query.agentId.trim() ? req.query.agentId.trim() : undefined,
+  });
+  app.get("/api/analytics", ah(async (req, res) => {
+    const report = await buildAnalyticsReport(ctx, host, parseAnalyticsQuery(req));
+    res.set("Cache-Control", "no-store");
+    res.json(report);
+  }));
+  app.get("/api/analytics/export", ah(async (req, res) => {
+    const q = parseAnalyticsQuery(req);
+    const format = String(req.query.format ?? "json").toLowerCase() === "csv" ? "csv" : "json";
+    const report = await buildAnalyticsReport(ctx, host, q);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const safeScope = q.scope === "all" ? "all-projects" : ctx.projectName.replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 32) || "project";
+    res.set("Cache-Control", "no-store");
+    if (format === "csv") {
+      res.set("Content-Type", "text/csv; charset=utf-8");
+      res.set("Content-Disposition", `attachment; filename="devbridge-analytics-${safeScope}-${q.range}-${stamp}.csv"`);
+      return res.send(analyticsToCsv(report));
+    }
+    res.set("Content-Type", "application/json; charset=utf-8");
+    res.set("Content-Disposition", `attachment; filename="devbridge-analytics-${safeScope}-${q.range}-${stamp}.json"`);
+    return res.send(JSON.stringify(report, null, 2) + "\n");
   }));
 
   // ---- MCP Eksternal Hub (global ~/.devbridge/mcp.json + project devbridge.config.json; lokal saja) ----
@@ -518,6 +701,33 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
       { name: "cloudflared", ok: !!cf, detail: cf ?? "tidak ditemukan" },
       { name: "ripgrep", ...rg },
     ] });
+  }));
+
+  // ---- Update lokal (Local Build & Apply; tanpa git pull/push; tunnel tidak ikut restart) ----
+  app.get("/api/update/status", ah(async (_req, res) => {
+    if (!ctx.update) return res.json({ status: "idle", message: "Update manager tidak aktif.", tunnelPreserved: true });
+    res.json(ctx.update.snapshot());
+  }));
+  app.post("/api/update/check", ah(async (_req, res) => {
+    if (!ctx.update) throw new ToolError("NOT_FOUND", "Update manager tidak aktif");
+    res.json(await ctx.update.check());
+  }));
+  app.post("/api/update/build-apply", ah(async (req, res) => {
+    if (!ctx.update) throw new ToolError("NOT_FOUND", "Update manager tidak aktif");
+    const by = String(req.body?.requestedBy ?? "ui");
+    // Jalankan async? Kita tunggu sampai build selesai agar UI dapat hasil; apply bisa pending saat busy.
+    const state = await ctx.update.buildAndApply(by);
+    res.json(state);
+  }));
+  app.post("/api/update/apply", ah(async (req, res) => {
+    if (!ctx.update) throw new ToolError("NOT_FOUND", "Update manager tidak aktif");
+    const by = String(req.body?.requestedBy ?? "ui");
+    res.json(await ctx.update.applyReady(by));
+  }));
+  app.post("/api/update/auto-apply", ah(async (req, res) => {
+    if (!ctx.update) throw new ToolError("NOT_FOUND", "Update manager tidak aktif");
+    const enabled = !!req.body?.enabled;
+    res.json(ctx.update.setAutoApplyWhenIdle(enabled));
   }));
 
   // ---- Restart dengan root project / mode tunnel baru (layar Hubungkan) ----
