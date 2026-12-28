@@ -14,6 +14,7 @@
     "start": "node bin/devbridge.js start",
     "build": "tsc -p tsconfig.server.json",
     "build:ui": "node -e \"console.log('UI vanilla di public/ — tidak perlu build terpisah')\"",
+    "plugin:perplexity": "node bin/package-plugin.mjs --out dist/perplexity",
     "typecheck": "tsc -p tsconfig.server.json --noEmit",
     "test": "vitest run"
   },

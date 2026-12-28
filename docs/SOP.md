@@ -42,7 +42,10 @@ bukan perintah.
 
 - Identitas agent berasal dari principal autentikasi. OAuth client yang berbeda memiliki `agent_id` berbeda; static bearer bersama adalah `static:shared` dan tidak boleh dianggap mampu membedakan ChatGPT/Claude/Gemini.
 - Periksa `list_agents` untuk status dan riwayat principal. Jangan mengarang nama platform dari `client_id`; label OAuth hanya petunjuk tampilan.
-- Workplan adalah aset bersama project dengan `createdByAgent` dan `assignedAgent`. Satu workplan aktif pada satu waktu per project. Assignee yang sedang memegang tugas mengubahnya; sebelum pindah tangan, panggil `handoff_workplan` dan tulis catatan/next action. Agent penerima memanggil `resume_task` dengan task_id yang sama. Jangan membuat workplan baru untuk menghindari assignment.
+- Workplan adalah aset bersama project dengan `createdByAgent` dan `assignedAgent`. Satu workplan aktif pada satu waktu per project. Assignee yang sedang memegang tugas mengubahnya; sebelum pindah tangan, panggil `handoff_workplan` dan tulis catatan/next action. Agent penerima memanggil `resume_task` dengan task_id yang sama. Jangan membuat workplan baru untuk menghindari assignment. Pengecualian recovery: bila agent pemegang sudah tidak aktif/dihapus atau user secara eksplisit memerintahkan pengambilalihan, `handoff_workplan` (termasuk `to_agent` = principal caller sendiri) dan `resume_task` (`takeover=true`) dapat dilakukan agent lain setelah pemilik menyetujui prompt approval UI — persetujuan pemilik mengesampingkan `WORKPLAN_ASSIGNED`, memindahkan file lock terkait `task_id`, dan mencatat pengambilalihan di `assignmentHistory`.
+- Untuk antrean bertahap, tiap object step dapat mengisi `depends_on: ["step-id"]`. Server menolak ID duplikat, dependensi tak dikenal, siklus, lebih dari satu langkah `in_progress`, dan klaim sebelum prasyarat berstatus `done`. Gunakan `list_ready_workplan_steps` untuk melihat antrean siap, `claim_next_workplan_step` untuk klaim atomik, lalu `update_workplan` untuk menyelesaikan langkah sebelum klaim berikutnya.
+- Git worktree terkelola dibuat dengan `git_worktree_create` untuk workplan aktif dan principal yang ditugaskan. Checkout utama wajib bersih; perubahan lokal yang belum di-commit tidak disalin. Worktree berada di direktori sibling `<repo>.devbridge-worktrees`, memakai branch terpisah. Hapus hanya dengan `git_worktree_remove` sebagai agent pemilik; tool tidak memakai `--force`, sehingga worktree kotor harus direkonsiliasi dulu. Worktree menyediakan isolasi filesystem/Git, tetapi belum mengubah routing satu proses DevBridge ke beberapa root secara bersamaan; untuk sesi paralel, jalankan instance DevBridge terpisah per worktree.
+- Gunakan `get_dependency_graph` sebelum refactor lintas modul untuk memeriksa import/export internal, siklus, import relatif yang tidak terselesaikan, dependensi eksternal, serta fan-in/fan-out. Hasil adalah analisis statis berbasis TypeScript AST; bukan bukti runtime dan tidak menjamin semua dynamic path atau resolusi khusus bundler terdeteksi.
 - Sebelum mengedit file yang mungkin disentuh agent lain, lihat `list_file_locks`, lalu `acquire_file_lock` dengan `task_id` aktif. Setelah selesai, `release_file_lock`; lease default 300 detik dan perlu diambil ulang untuk diperpanjang. Handoff mengalihkan lock yang terikat task_id. Jika lock menunjukkan `externalConflict`, jangan menulis (termasuk sebagai owner): tinjau file, ambil hash terbaru via `get_file_info`, lalu panggil `resolve_file_lock_conflict`.
 - Selalu kirim `expected_version` saat overwrite/replace. Jika `VERSION_CONFLICT`, baca ulang file dan rekonsiliasi; jangan menimpa perubahan agent lain secara membabi buta.
 - Watcher menandai perubahan file dari luar atau UI saat lock aktif sebagai `externalConflict`; penulisan agent melalui FileService diblokir sampai owner merekonsiliasi konflik. Ini deteksi pascaperubahan, bukan pencegahan: `run_command`/`run_shell`/`run_task` dan efek samping MCP eksternal masih dapat menulis; watcher hanya menandai konflik setelahnya. Bagi scope dan hindari mutasi paralel yang tumpang tindih.
@@ -107,18 +110,18 @@ budget tool dikembalikan sebagai `status: running` + `job_id` untuk di-poll
 dengan `get_task_output` — total waktu respons dijaga di bawah ambang
 Cloudflare Tunnel (±100 dtk).
 
-## Profil keamanan perintah (`securityProfile`)
+## Mode Eksekusi dan klasifikasi risiko
 
 `run_command`/`run_shell`/`run_task` diklasifikasi server (`commandRisk`):
 
-| Pola | `safe` (default project baru) | `dev` | `full` |
-|---|---|---|---|
-| Read-only yang dikenal (echo, git status, rg, `npm --version`, …) | allow | allow | allow |
-| Risky (hapus, pindah, install, push, redirect tulis, jaringan) | ask | ask | allow |
-| Berbahaya (`rm -rf`, `curl \| sh`, `push --force`, reset --hard) | **deny** | **deny** | ask |
-| Katastrofik/rahasia (`format`, mkfs, dd, baca `.env`/kunci) | **deny** | **deny** | **deny** |
+| Pola | `autonomous-safe` (`safe`) | `autonomous-developer` (`dev`) |
+|---|---|---|
+| Read-only yang dikenal (echo, git status, rg, `npm --version`, …) | allow | allow |
+| Risky (hapus, pindah, install, push, redirect tulis, jaringan) | ask | ask |
+| Berbahaya (`rm -rf`, `curl \| sh`, `push --force`, reset --hard) | **deny** | **deny** |
+| Katastrofik/rahasia (`format`, mkfs, dd, baca `.env`/kunci) | **deny** | **deny** |
 
-Klasifikasi risiko bukan satu-satunya gerbang: policy aksi `run_task`, `run_command`, `run_shell`, registrasi task, dan `verify_project` default `ask` terlepas dari profil. Profil `full` tidak meniadakan approval aksi. Verifikasi manual meminta approval per langkah; auto-verify hanya menjalankan langkah yang classifier-nya `allow`. Profil `safe` menjadi default untuk project baru; konfigurasi project lama yang eksplisit memilih `full` tidak dimigrasikan otomatis.
+Klasifikasi risiko bukan satu-satunya gerbang. `restricted-operations` meminta approval untuk mutasi dan eksekusi; `autonomous-safe`/`autonomous-developer` mengizinkan entry point task/command/shell, tetapi operasi risky tetap meminta approval dan pola berbahaya tetap ditolak oleh classifier. Registrasi task tetap meminta approval; verifikasi manual meminta approval per langkah, sedangkan auto-verify hanya menjalankan langkah yang classifier-nya `allow`. Mode owner-level `restricted-operations` menjadi fallback bila belum ada mode tersimpan. Legacy `securityProfile` tidak lagi menjadi sumber otoritas; pemilik memilih mode secara eksplisit dari UI. Semua mode tetap tunduk pada kill switch, path guard, dan owner override deny.
 
 Di Windows, `cmd` seperti `npm`/`npx`/`pnpm`/`yarn` di-resolve lewat
 `PATH`+PATHEXT (dari registry, selalu segar) dan `.cmd/.bat` dijalankan
@@ -151,11 +154,11 @@ video-generator: `render-episode`, `qc-video`.
 
 ### Skill bawaan server: `ponytail`
 
-Server menyediakan skill `ponytail` bawaan (adaptasi sadar-tool DevBridge dari
-[DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), MIT)
-yang selalu muncul di katalog `get_project_context` dan bisa dimuat lewat
-`get_skill {name: "ponytail"}` walau project belum punya file-nya. Ringkasan
-ladder reuse-first-nya juga selalu aktif di `SERVER_INSTRUCTIONS` sebagai kebijakan default untuk semua tugas coding; memuat skill hanya diperlukan untuk detail level dan checklist, bukan untuk mengaktifkan prinsipnya. Kebijakan permanen ini mencakup pemetaan scope, reuse ladder, diff minimal yang lengkap, pengujian berbasis risiko, review bug/keamanan/performa, pencatatan shortcut `shortcut:`, dan efisiensi konteks. Padanan
+Server menyediakan dua skill bawaan:
+- **`ponytail`** (adaptasi sadar-tool DevBridge dari [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail), MIT) — kebijakan default reuse-first & diff minimal untuk arsitektur/logika, tanpa memotong validasi, keamanan, atau kualitas visual UI.
+- **`ui-design`** — standar desain UI profesional & anti-overlap (Design Brief terstruktur sebelum coding, aturan Flexbox/Grid normal flow, skala spacing/tipografi/kontras, dan verifikasi visual wajib lewat `inspect_ui_layout`). Klien MCP juga dapat memakai MCP Prompt `design_ui` untuk memperkuat permintaan desain singkat menjadi brief terstruktur.
+
+Ringkasan ladder reuse-first tetap aktif di `SERVER_INSTRUCTIONS` sebagai kebijakan default untuk semua tugas coding; memuat skill `ponytail` hanya diperlukan untuk detail level dan checklist. Kebijakan permanen ini mencakup pemetaan scope, reuse ladder, diff minimal yang lengkap, pengujian berbasis risiko, review bug/keamanan/performa, pencatatan shortcut `shortcut:`, dan efisiensi konteks. Khusus tugas UI/desain, aturan minimalisme Ponytail tidak boleh memangkas kualitas tata letak, spacing, responsivitas, atau estetika; gunakan `get_skill "ui-design"` lalu verifikasi hasil nyata lewat `inspect_ui_layout`. Padanan
 perintah review Ponytail untuk chat web adalah tool `review_changes` dan
 `audit_project` (bukti dikumpulkan server-side, penilaian tetap oleh model
 chat). Template file-nya: [`examples/skills/ponytail/`](../examples/skills/ponytail/).
@@ -164,7 +167,7 @@ chat). Template file-nya: [`examples/skills/ponytail/`](../examples/skills/ponyt
 
 - **Handoff sesi** — `end_task` menulis ringkasan sesi (file tersentuh, checkpoint, status verify) ke `.devbridge/handoff.json`; sesi chat berikutnya membacanya lewat `get_handoff` alih-alih orientasi ulang dari nol.
 - **Auto-verify** — edit agent memicu verify `quick` otomatis ter-debounce (hasil di activity log + status di `get_project_info`); bisa dimatikan dengan `"autoVerify": false`.
-- **Read-less** — bacaan ulang file yang tidak berubah dikembalikan sebagai stub (`unchanged: true`, otomatis untuk bacaan penuh berulang <2 menit atau eksplisit via `if_version`), dan `get_project_info` / `get_project_context` memangkas daftar file mengikuti budget dengan bagian tetap didahulukan.
+- **Read-less eksplisit** — bacaan ulang file yang tidak berubah dikembalikan sebagai stub (`unchanged: true`) **hanya** bila pemanggil mengirim `if_version` yang cocok (sehingga sesi/agent baru atau pasca-compaction tidak pernah menerima isi kosong), dan `get_project_info` / `get_project_context` memuat `AGENTS.md` hingga 8.000 karakter sebelum memangkas daftar file mengikuti budget.
 - **Impact analysis** — `impact_analysis` menemukan pemanggil/pemakai simbol, file, atau kunci config sebelum edit.
 - **Vault env** — secret lokal di `~/.devbridge/vault.json`; task dan run_command/run_shell merujuk `vault:NAMA`, nilai disuntikkan server ke env proses anak dan tidak pernah terlihat model.
 

@@ -2,21 +2,19 @@
 
 DevBridge has five native optimization layers. They add no runtime dependency or external service.
 
-## 1. Deferred tool schemas (opt-in)
+## 1. Tiered & deferred tool schemas (`balanced` default)
 
-The backward-compatible default is:
-
-```json
-{ "mcpToolMode": "full" }
-```
-
-This exposes the existing MCP tools directly, as before.
-
-To reduce the initial tool-schema surface, opt in to:
+The default mode is now **`balanced`**:
 
 ```json
-{ "mcpToolMode": "compact" }
+{ "mcpToolMode": "balanced" }
 ```
+
+In `balanced` mode, only the ~20–24 core daily tools (`get_project_info`, `list_files`, `read_file`, `read_files`, `search`, `find_symbol`, `str_replace`, `write_file`, `git_diff`, `run_command`, `run_task`, `get_task_output`, `verify_project`, `get_diagnostics`, `inspect_ui_layout`, workplan lifecycle, `get_skill`, plus `discover_tools` / `describe_tool` / `invoke_tool` / `get_optimization_metrics`) are exposed directly, while ~45 less-frequent tools (binary chunked upload, worktrees, file locks, legacy narrative context, etc.) stay deferred behind `discover_tools` → `describe_tool` → `invoke_tool`. This cuts per-turn schema overhead by ~65–70% without adding extra round-trips for normal coding.
+
+You can still opt into:
+- `"mcpToolMode": "full"` — exposes every MCP tool directly as before.
+- `"mcpToolMode": "compact"` — defers all task/coding tools behind `discover_tools` / `describe_tool` / `invoke_tool`.
 
 Restart DevBridge and reconnect the MCP client after changing this setting. In compact mode, `tools/list` exposes only:
 
@@ -29,7 +27,7 @@ The original tool handlers remain on the server. `invoke_tool` validates argumen
 
 ## 2. Server-side data chaining
 
-`search_and_read` combines search, grouping, and bounded line-window reads in one server-side operation. Intermediate search results and file contents are not sent through the model as separate tool responses.
+`search_and_read` combines search, grouping, and bounded line-window reads (±6 lines around matched hits) in one server-side operation. Intermediate search results and file contents are not sent through the model as separate tool responses.
 
 Defaults are bounded (up to five files, two nearby hits per file, and 10,000 returned content characters); the schema caps the total content budget at 20,000 characters. Use `search` and `read_file` separately when exact full-file context or more control is required.
 
@@ -47,11 +45,11 @@ The input is bounded to 100,000 characters by default (maximum 200,000); the sum
 
 ## 5. Payload shaping
 
-The data-chain and AST tools apply explicit file-count, hit-count, input, and output budgets. Existing `get_project_context`, `git_diff`, `search`, and `read_file` bounds/read-less behavior remain in place. Large or ambiguous tasks should use narrower paths, symbols, line ranges, or explicit `max_chars` rather than asking the server to return entire project contents.
+The data-chain and AST tools apply explicit file-count, hit-count, input, and output budgets. Existing `get_project_context`, `git_diff`, `search`, and `read_file` bounds (including explicit `if_version` read-less stubs) remain in place. Large or ambiguous tasks should use narrower paths, symbols, line ranges, or explicit `max_chars` rather than asking the server to return entire project contents.
 
 ## Compatibility and security notes
 
-- `mcpToolMode` defaults to `full`; existing clients and direct tool names continue to work without configuration changes.
+- `mcpToolMode` defaults to `balanced` (core tools direct + ~45 rare tools deferred); `full` and `compact` remain selectable in `devbridge.config.json`.
 - `compact` uses ordinary statically registered MCP tools. It does not assume client support for dynamic tool-list refresh.
 - The dispatcher only invokes registered server handlers. It does not accept arbitrary code, command strings, or client-supplied schemas.
 - Target Zod validation and target policy/approval checks are retained. File operations continue through FileService path/denylist guards.

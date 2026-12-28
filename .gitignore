@@ -15,6 +15,9 @@ logs/
 # test & coverage
 coverage/
 
+# plugin Perplexity hasil package-plugin.mjs (berisi URL tunnel per deploy)
+dist/perplexity/
+
 # bundle / arsip hasil build
 *.zip
 
