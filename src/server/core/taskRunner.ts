@@ -22,6 +22,16 @@ export interface Job {
   promise: Promise<Job>;
   child?: ChildProcess;
   parser?: string;
+  /** Pemilik job untuk isolasi terminal per agent. */
+  agentId?: string;
+  agentLabel?: string;
+  projectId?: string;
+}
+
+export interface JobOwner {
+  id: string;
+  label?: string;
+  projectId?: string;
 }
 
 const ARG_RE = /^[A-Za-z0-9._\-/:=+@ ]{1,200}$/;
@@ -113,6 +123,15 @@ export class TaskRunner {
 
   /** Recheck the kill switch at the last synchronous point before every child spawn. */
   setExecutionGuard(guard: () => void): void { this.executionGuard = guard; }
+
+  private ownerProvider: () => JobOwner | undefined = () => undefined;
+
+  /** Pemilik job (agent pemanggil) untuk isolasi terminal & dedupe per agent. */
+  setOwnerProvider(provider: () => JobOwner | undefined): void { this.ownerProvider = provider; }
+
+  private currentOwner(): JobOwner | undefined {
+    try { return this.ownerProvider(); } catch { return undefined; }
+  }
   lastDiagnostics: Diagnostic[] = [];
   constructor(
     private root: string,
@@ -152,22 +171,26 @@ export class TaskRunner {
   }
 
   /** Job yang proses anaknya masih hidup; dipakai sebagai guard sebelum pindah root. */
-  runningJobs(): { id: string; task: string }[] {
+  runningJobs(agentId?: string): { id: string; task: string; agentId?: string; agentLabel?: string }[] {
     return [...this.jobs.values()]
       .filter((job) => job.child?.exitCode === null && job.child?.signalCode === null)
-      .map(({ id, task }) => ({ id, task }));
+      .filter((job) => !agentId || !job.agentId || job.agentId === agentId)
+      .map(({ id, task, agentId: aId, agentLabel }) => ({ id, task, ...(aId ? { agentId: aId } : {}), ...(agentLabel ? { agentLabel } : {}) }));
   }
 
   /**
-   * Snapshot hemat-token: output hanya dikirim SATU kali (bukan penuh + tail duplikat).
-   * since=0  -> hanya 8000 char terakhir (tail) + outputBytes agar agent tahu totalnya.
-   * since>0  -> increment dari offset itu, maks 8000 char per panggilan (bisa di-page
-   *             dengan nextOffset). Diagnostics terstruktur selalu disertakan penuh
-   *             karena ukurannya kecil dan justru itu yang dibutuhkan agent.
+   * Snapshot hemat-token tanpa kehilangan akar error:
+   * - since=0 & output <= 8000 char -> kirim utuh.
+   * - since=0 & output > 8000 char  -> kirim HEAD (2500 char awal, agar stack trace/error pertama
+   *                                    tetap terlihat) + penanda ringkas + TAIL (5500 char akhir).
+   * - since>0                       -> paging berurutan maks 8000 char per panggilan (nextOffset).
+   * Diagnostics terstruktur selalu disertakan penuh.
    */
   snapshot(job: Job, since = 0) {
     const full = job.output.text();
     const PAGE = 8000;
+    const HEAD = 2500;
+    const TAIL = PAGE - HEAD;
     let output: string;
     let nextOffset: number;
     let truncated = false;
@@ -180,14 +203,21 @@ export class TaskRunner {
       output = full.slice(effectiveSince, effectiveSince + PAGE);
       nextOffset = effectiveSince + output.length;
       truncated = nextOffset < full.length;
-    } else {
-      output = full.length > PAGE ? full.slice(-PAGE) : full;
+    } else if (full.length > PAGE) {
+      const omitted = full.length - PAGE;
+      output = `${full.slice(0, HEAD)}\n\n…[${omitted} karakter tengah dipangkas; gunakan get_task_output dengan since=${HEAD} untuk membaca bagian tengah]…\n\n${full.slice(-TAIL)}`;
       nextOffset = full.length;
-      truncated = full.length > PAGE;
+      truncated = true;
+    } else {
+      output = full;
+      nextOffset = full.length;
     }
     return {
       job_id: job.id,
       task: job.task,
+      ...(job.agentId ? { agentId: job.agentId } : {}),
+      ...(job.agentLabel ? { agentLabel: job.agentLabel } : {}),
+      ...(job.projectId ? { projectId: job.projectId } : {}),
       status: job.status,
       exitCode: job.exitCode,
       durationMs: job.durationMs,
@@ -217,9 +247,9 @@ export class TaskRunner {
     const def = this.tasks[task];
     if (!def) throw new ToolError("TASK_NOT_ALLOWED", `task '${task}' tidak ada di allowlist`, { hint: `Task tersedia: ${Object.keys(this.tasks).join(", ") || "(kosong — daftarkan dulu dengan register_task, atau tulis devbridge.config.json di root project)"}` });
     const extra = this.validateArgs(def, args);
-    // Dedupe hanya untuk task+args yang SAMA PERSIS — args berbeda harus job baru,
-    // bukan diam-diam mengembalikan output job lama.
-    const dedupeKey = `${task}:${createHash("sha256").update(JSON.stringify(extra)).digest("hex").slice(0, 12)}`;
+    // Dedupe hanya untuk task+args yang SAMA PERSIS dari agent yang sama —
+    // args berbeda atau agen berbeda harus job baru (isolasi terminal).
+    const dedupeKey = `${this.currentOwner()?.id ?? "static:shared"}:${task}:${createHash("sha256").update(JSON.stringify(extra)).digest("hex").slice(0, 12)}`;
     const activeId = this.activeByTask.get(dedupeKey);
     if (activeId) {
       const active = this.jobs.get(activeId);
@@ -259,7 +289,7 @@ export class TaskRunner {
       cmd: spec.cmd ?? "",
       args: spec.args ?? [],
       timeoutMs: Math.min(Math.max(spec.timeoutMs ?? 300_000, 1000), 86_400_000),
-      parser: /tsc/.test(label) ? "tsc" : "none",
+      parser: /\b(tsc|typecheck)\b/i.test(label) ? "tsc" : "none",
     };
     const envExtra = this.resolveEnvExtra(spec.env);
     const job = this.startJob(label, def, [], {
@@ -313,14 +343,18 @@ export class TaskRunner {
     const child = override?.shellCommand
       ? portableSpawnShell(override.shellCommand, spawnOpts)
       : portableSpawn(override?.cmd ?? def.cmd, override?.args ?? [...def.args, ...extraArgs], spawnOpts);
+    const owner = this.currentOwner();
     const job: Job = {
       id, task, status: "running", exitCode: null, startedAt, output,
       diagnostics: [], parser: def.parser, child,
+      ...(owner?.id ? { agentId: owner.id } : {}),
+      ...(owner?.label ? { agentLabel: owner.label } : {}),
+      ...(owner?.projectId ? { projectId: owner.projectId } : {}),
       promise: Promise.resolve(undefined as unknown as Job),
     };
     this.jobs.set(id, job);
     this.activeByTask.set(activeKey, id);
-    this.bus.emitEvent({ type: "task.started", jobId: id, task });
+    this.bus.emitEvent({ type: "task.started", jobId: id, task, ...(job.agentId ? { agentId: job.agentId } : {}), ...(job.agentLabel ? { agentLabel: job.agentLabel } : {}), ...(job.projectId ? { projectId: job.projectId } : {}) });
 
     const timer = setTimeout(() => {
       if (job.status === "running") {
@@ -344,7 +378,7 @@ export class TaskRunner {
       let text = redactSecrets(d.toString("utf8"));
       for (const v of secretVariants) text = text.split(v).join("[REDACTED_VAULT]");
       output.push(text);
-      this.bus.emitEvent({ type: "task.output", jobId: id, task, chunk: text });
+      this.bus.emitEvent({ type: "task.output", jobId: id, task, chunk: text, ...(job.agentId ? { agentId: job.agentId } : {}), ...(job.agentLabel ? { agentLabel: job.agentLabel } : {}), ...(job.projectId ? { projectId: job.projectId } : {}) });
     };
     child.stdout?.on("data", onData);
     child.stderr?.on("data", onData);
@@ -360,7 +394,7 @@ export class TaskRunner {
         job.diagnostics = parseDiagnostics(def.parser, output.text());
         if (def.parser === "tsc") this.lastDiagnostics = job.diagnostics;
         if (this.activeByTask.get(activeKey) === id) this.activeByTask.delete(activeKey);
-        this.bus.emitEvent({ type: "task.done", jobId: id, task, exitCode: code });
+        this.bus.emitEvent({ type: "task.done", jobId: id, task, exitCode: code, ...(job.agentId ? { agentId: job.agentId } : {}), ...(job.agentLabel ? { agentLabel: job.agentLabel } : {}), ...(job.projectId ? { projectId: job.projectId } : {}) });
         resolve(job);
       });
     });
@@ -382,9 +416,10 @@ export class TaskRunner {
     }
   }
 
-  cancel(jobId: string): boolean {
+  cancel(jobId: string, agentId?: string): boolean {
     const job = this.jobs.get(jobId);
     if (!job || job.status !== "running") return false;
+    if (agentId && job.agentId && job.agentId !== agentId) return false;
     job.status = "cancelled";
     this.killChild(job, "SIGTERM");
     setTimeout(() => this.killChild(job, "SIGKILL"), 5000).unref?.();

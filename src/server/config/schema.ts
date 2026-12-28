@@ -21,6 +21,10 @@ export type TaskDef = z.infer<typeof TaskDefSchema>;
 export const SecurityProfile = z.enum(["safe", "dev", "full"]);
 export type SecurityProfileValue = z.infer<typeof SecurityProfile>;
 
+/** Mode eksekusi owner-level; disimpan terpusat di ~/.devbridge/config.json. */
+export const ExecutionMode = z.enum(["autonomous-safe", "autonomous-developer", "restricted-operations"]);
+export type ExecutionModeValue = z.infer<typeof ExecutionMode>;
+
 /** Satu langkah verifikasi: nama task allowlist ATAU perintah langsung. */
 export const VerifyStepSchema = z.object({
   task: z.string().min(1).optional(),
@@ -80,7 +84,8 @@ const McpBaseServerFields = {
   enabled: z.boolean().default(true).optional(),
   timeoutMs: z.number().int().min(1_000).max(180_000).optional(),
   description: z.string().max(400).optional(),
-  // Default sesuai keputusan pemilik: tool readOnlyHint=true langsung allow, selainnya ask.
+  // Metadata readOnlyHint remote tidak memberi izin; default semua tool eksternal adalah ask.
+  // Pemilik dapat memilih allow secara eksplisit per server.
   readOnlyPolicy: z.enum(["allow", "ask"]).optional(),
   mutatingPolicy: z.enum(["ask", "deny"]).optional(),
   toolPolicy: z.record(z.string(), PolicyValue).optional(),
@@ -116,7 +121,7 @@ export const ProjectConfigSchema = z.object({
   autoCheckpoint: z.boolean().optional(),
   // true (default): server otomatis menjalankan verify quick (ter-debounce) setelah batch edit agent.
   autoVerify: z.boolean().optional(),
-  mcpToolMode: z.enum(["full", "compact"]).optional(),
+  mcpToolMode: z.enum(["full", "balanced", "compact"]).optional(),
   // Pengaturan workplan & handoff per-project (<root>/.devbridge/workplan/).
   workplan: WorkplanConfigSchema.optional(),
   // Profil keamanan perintah bebas: safe (default, ketat) / dev (risky=ask) / full (legacy opt-in).

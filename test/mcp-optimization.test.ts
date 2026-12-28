@@ -4,8 +4,10 @@ import { ProjectConfigSchema } from "../src/server/config/schema.js";
 import { getMcpToolUsage, recordMcpToolUsage, summarizeCodeContext } from "../src/server/core/mcpOptimization.js";
 
 describe("native MCP optimization primitives", () => {
-  it("keeps full MCP tool exposure as the backward-compatible default and accepts compact mode", () => {
-    expect(defaultProjectConfig().mcpToolMode).toBe("full");
+  it("defaults to balanced tiered MCP tool mode and accepts full/compact modes", () => {
+    expect(defaultProjectConfig().mcpToolMode).toBe("balanced");
+    expect(ProjectConfigSchema.parse({ mcpToolMode: "full" }).mcpToolMode).toBe("full");
+    expect(ProjectConfigSchema.parse({ mcpToolMode: "balanced" }).mcpToolMode).toBe("balanced");
     expect(ProjectConfigSchema.parse({ mcpToolMode: "compact" }).mcpToolMode).toBe("compact");
     expect(ProjectConfigSchema.safeParse({ mcpToolMode: "unknown" }).success).toBe(false);
   });

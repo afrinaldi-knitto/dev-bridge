@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { ProjectConfig, VerifyStep } from "../config/schema.js";
 import type { TaskRunner } from "./taskRunner.js";
 import { classifyCommandRisk } from "./commandRisk.js";
+import type { TsDiagnosticsResult } from "./tsIntelligence.js";
 
 /**
  * Verifikasi deterministik per profil (lapis 4 SOP): "project tidak broken dan
@@ -22,6 +23,8 @@ export interface VerifyDeps {
   config: ProjectConfig;
   /** Approval manusia untuk setiap langkah verifikasi pada mode manual. */
   askApproval?: (detail: string) => Promise<void>;
+  /** Typecheck inkremental in-process (read-only, tanpa spawn script) untuk autoVerify / fallback quick. */
+  tsDiagnostics?: () => TsDiagnosticsResult;
   securityEpoch?: () => number;
   assertSecurityEpoch?: (epoch: number) => void;
 }
@@ -200,9 +203,44 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
     };
   }
 
+  const runInProcessTs = (): VerifyResult | null => {
+    if (!deps.tsDiagnostics) return null;
+    const tsRes = deps.tsDiagnostics();
+    if (!tsRes.available) return null;
+    deps.tasks.lastDiagnostics = tsRes.diagnostics.map((d) => ({
+      file: d.file,
+      line: d.line,
+      col: d.col,
+      code: d.code,
+      message: d.message,
+      severity: d.severity,
+    }));
+    const summaryTail = tsRes.ok
+      ? `0 error (${tsRes.durationMs}ms, ${tsRes.configPath ?? "tsconfig"})`
+      : tsRes.diagnostics.slice(0, 8).map((d) => `${d.file}:${d.line}:${d.col} ${d.code} ${d.message}`).join("\n");
+    return {
+      level,
+      ok: tsRes.ok,
+      configured: true,
+      steps: [{
+        kind: "command",
+        label: "tsc (in-process)",
+        status: tsRes.ok ? "done" : "failed",
+        exitCode: tsRes.ok ? 0 : 1,
+        outputTail: tail(summaryTail),
+        diagnostics: tsRes.diagnostics,
+      }],
+      note: `Verifikasi cepat inkremental in-process (${tsRes.durationMs}ms, ${tsRes.total} diagnostik).`,
+    };
+  };
+
   const configuredSteps = deps.config.verify?.[level];
   const steps = configuredSteps && configuredSteps.length ? configuredSteps : fallbackSteps(deps, level);
   if (!steps.length) {
+    if (level === "quick") {
+      const inProc = runInProcessTs();
+      if (inProc) return inProc;
+    }
     return {
       level, ok: false, configured: false, steps: [],
       note: `Belum ada profil verify.${level} dan tidak ada task bawaan yang cocok. Tambahkan blok verify.${level} di devbridge.config.json, atau daftarkan task typecheck/test/build.`,
@@ -238,6 +276,13 @@ export async function runVerifyLevel(deps: VerifyDeps, level: VerifyLevel, budge
       break;
     }
     if (r.status !== "done" || r.exitCode !== 0) ok = false;
+  }
+
+  // Di mode auto, bila semua langkah quick terblokir risiko (mis. `npm run typecheck`),
+  // jalankan typecheck inkremental in-process yang aman (read-only tanpa spawn shell).
+  if (mode === "auto" && level === "quick" && results.length > 0 && results.every((r) => r.status === "blocked-risk")) {
+    const inProc = runInProcessTs();
+    if (inProc) return inProc;
   }
 
   return {

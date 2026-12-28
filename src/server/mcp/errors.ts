@@ -16,3 +16,17 @@ export function textResult(payload: unknown, isError = false) {
     ...(isError ? { isError: true } : {}),
   };
 }
+
+export function multiContentResult(
+  payload: unknown,
+  images: Array<{ data: string; mimeType: "image/png" | "image/jpeg" }>,
+  isError = false,
+) {
+  return {
+    content: [
+      { type: "text" as const, text: typeof payload === "string" ? payload : JSON.stringify(payload) },
+      ...images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType })),
+    ],
+    ...(isError ? { isError: true } : {}),
+  };
+}

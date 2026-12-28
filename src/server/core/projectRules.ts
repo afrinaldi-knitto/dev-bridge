@@ -21,6 +21,7 @@ export interface SkillSummary {
 export interface ProjectRules {
   text: string;
   sources: string[];
+  truncated: boolean;
 }
 
 const MAX_RULES_CHARS = 8000;
@@ -49,8 +50,9 @@ export async function loadProjectRules(root: string, maxChars = MAX_RULES_CHARS)
     }
   }
   let text = parts.join("\n\n");
-  if (text.length > maxChars) text = text.slice(0, maxChars) + "\n[…rules dipangkas; baca file lengkapnya dengan read_file]";
-  return { text, sources };
+  const truncated = text.length > maxChars;
+  if (truncated) text = text.slice(0, maxChars) + "\n[…rules dipangkas; baca file lengkapnya dengan read_file]";
+  return { text, sources, truncated };
 }
 
 function parseFrontMatter(content: string): Record<string, string> {
@@ -98,12 +100,42 @@ Baca tugas dan kode yang disentuh (get_project_context -> search semua pemanggil
 - Kode malas tanpa ceknya = belum selesai: logika non-trivial baru (cabang, loop, parser, uang, keamanan, atau aplikasi/script utuh) wajib meninggalkan satu test kecil atau self-check berbasis assert yang dijalankan lewat verify_project. Perubahan trivial tidak perlu.
 - Shortcut yang disengaja dengan batas dikenal: beri komentar satu baris \`shortcut: <batasnya, kapan ditinjau ulang>\`.
 
-TIDAK PERNAH dipotong: validasi di trust boundary, error handling pencegah hilang data, keamanan, aksesibilitas, kalibrasi hardware nyata, apa pun yang diminta pengguna.
+TIDAK PERNAH dipotong: validasi di trust boundary, error handling pencegah hilang data, keamanan, aksesibilitas, kalibrasi hardware nyata, kualitas visual/tata letak/spacing/responsivitas pada tugas desain UI (gunakan skill \`ui-design\`), apa pun yang diminta pengguna.
 
 ## Level (gaya respons, bukan alat)
 - lite: bangun yang diminta; sebutkan opsi lebih kecil dalam satu baris dan biarkan pengguna memilih.
 - full (default): aturan di atas.
 - ultra: pertanyakan juga permintaannya — sebelum membangun, tolak bagian yang tidak dibenarkan kebutuhan.`,
+  },
+  "ui-design": {
+    description: "Standar desain UI profesional & anti-overlap: wajib susun Design Brief terstruktur sebelum coding, aturan Flexbox/Grid normal flow, skala spacing/tipografi, kontras, responsif, dan verifikasi visual dengan inspect_ui_layout.",
+    when: "membuat atau merombak tampilan, halaman web, dashboard, landing page, form, kartu, modal, atau styling CSS/UI apa pun",
+    content: `# UI Design — Standar Desain Presisi & Anti-Overlap
+
+Aturan Ponytail ("kode seminimal mungkin") berlaku untuk mencegah over-engineering arsitektur/dependensi, BUKAN alasan memangkas kualitas visual, tata letak, spacing, responsivitas, atau estetika UI.
+
+## 1. Wajib susun Design Brief sebelum menulis kode UI
+Ubah permintaan singkat pengguna menjadi spesifikasi singkat yang tegas dulu:
+1. **Tujuan & hierarki visual (3 tingkat):** elemen utama (hero/KPI/aksi primer) -> konten kerja utama -> metadata/aksi sekunder.
+2. **Sistem token konsisten:** ikuti CSS/design token project bila sudah ada; bila mulai baru, tentukan variabel warna (latar kanvas, surface kartu, border halus, teks primer/sekunder, 1 aksen utama, warna status ok/warn/error) dengan kontras teks >= 4.5:1 (WCAG AA).
+3. **Tipografi & ritme spacing:** skala ukuran font jelas (judul, subjudul, body, caption) dan spacing kelipatan 4px/8px (\`padding: 16-24px\` pada kartu, \`gap: 12-20px\` antar blok — jangan menempelkan teks ke tepi kotak).
+4. **Struktur layout & responsif:** tentukan grid/kolom desktop (1280px) dan mobile (390px), plus state \`default\`, \`empty\`, \`loading\`, \`error\`, \`hover/focus\`.
+
+## 2. Aturan CSS Anti-Bertumpuk (WAJIB)
+- **Normal flow dulu:** susun halaman, header, sidebar, kartu, form, dan daftar dengan **Flexbox** atau **CSS Grid** — DILARANG memakai \`position: absolute\` atau koordinat \`top/left\` tetap untuk menata komponen layout utama.
+- \`position: absolute/fixed\` hanya untuk overlay sejati (modal, tooltip, dropdown, sticky bar yang ruang bawahnya dikompensasi).
+- **Anti-meluber & anti-tabrakan teks:** selalu pasang \`box-sizing: border-box\`, beri \`min-width: 0\` pada item Flex/Grid yang memuat teks/tabel/kode (dan \`min-height: 0\` untuk kontainer scroll), plus \`overflow-wrap: break-word\` atau \`text-overflow: ellipsis\` eksplisit bila memang ingin 1 baris.
+- **Jangan kunci \`height\` px pada kartu berteks dinamis:** gunakan \`min-height\` + \`padding\` + \`gap\` agar teks panjang bertumbuh ke bawah dengan aman tanpa menimpa elemen di bawahnya.
+- **Responsif & media aman:** gunakan \`grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr))\`, \`max-width: 100%\` pada gambar/SVG/chart, dan hindari lebar pixel tetap yang lebih besar dari viewport mobile.
+- **Layering teratur:** jangan memakai \`z-index\` acak; pisahkan lapisan konten (0), sticky bar (10), dropdown (20), modal (50).
+
+## 3. Verifikasi Visual Wajib (\`inspect_ui_layout\`)
+- Setelah menulis/mengubah UI, panggil \`inspect_ui_layout\` pada file HTML (\`path\`) atau dev server lokal (\`url\`, mis. \`http://127.0.0.1:5173\`).
+- Periksa hasil audit DOM (desktop & mobile) dan screenshot yang dikembalikan:
+  - **0 overlap** (tidak ada komponen/teks yang saling bertumpuk),
+  - **0 horizontal overflow** (tidak ada scroll samping tak disengaja),
+  - **0 clipped text / broken image / console error**.
+- Jika ada temuan overlap/overflow atau tampilan screenshot masih berantakan, **perbaiki lalu panggil \`inspect_ui_layout\` lagi** sampai bersih sebelum melaporkan selesai.`,
   },
 };
 

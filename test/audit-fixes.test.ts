@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
 import { classifyCommandRisk } from "../src/server/core/commandRisk.js";
+import { policyForExecutionMode } from "../src/server/core/policy.js";
 import { buildWindowsCmdLine, quoteWinArg, resolveCommand } from "../src/server/core/commandEnv.js";
 import { CheckpointStore } from "../src/server/core/checkpoint.js";
 import { FileService } from "../src/server/core/fileService.js";
@@ -16,7 +17,7 @@ import { executionSucceeded } from "../src/server/core/activityLog.js";
 import { RingBuffer } from "../src/server/util/ringBuffer.js";
 import { EventBus } from "../src/server/util/eventBus.js";
 import { isLocalHostHeader } from "../src/server/http/localOnly.js";
-import { getSkill, listSkills } from "../src/server/core/projectRules.js";
+import { getSkill, listSkills, loadProjectRules } from "../src/server/core/projectRules.js";
 import { VaultStore } from "../src/server/core/vault.js";
 import { appendHandoff, formatHandoff, readHandoff } from "../src/server/core/handoff.js";
 import { defaultProjectConfig } from "../src/server/config/defaults.js";
@@ -198,22 +199,47 @@ describe("handoff store", () => {
 });
 
 describe("read-less stub", () => {
-  it("bacaan penuh berulang file besar -> unchanged; if_version eksplisit juga stub", async () => {
+  it("hanya mengembalikan stub bila if_version cocok; bacaan penuh ulang tanpa if_version tetap utuh", async () => {
     const root = await makeRoot();
     await writeFile(path.join(root, "big.txt"), "y".repeat(5000), "utf8");
     await writeFile(path.join(root, "small.txt"), "kecil", "utf8");
     const files = new FileService(root, { limits: { ...DEFAULT_LIMITS }, denylist: [], checkpoints: new CheckpointStore(root), bus: new EventBus(), autoCheckpoint: false });
     const first = await files.read("big.txt");
     expect(first.content.length).toBe(5000);
+    // Bacaan penuh berulang TANPA if_version (mis. agent baru / sesi pasca-compaction) TIDAK boleh jadi stub kosong.
     const second = await files.read("big.txt");
-    expect(second.unchanged).toBe(true);
-    expect(second.content).toBe("");
+    expect(second.unchanged).toBeUndefined();
+    expect(second.content.length).toBe(5000);
+    // Hanya jalur eksplisit if_version yang cocok yang mengembalikan stub read-less.
+    const explicit = await files.read("big.txt", undefined, undefined, "agent", undefined, first.version);
+    expect(explicit.unchanged).toBe(true);
+    expect(explicit.content).toBe("");
+    // Bila file berubah, if_version lama mengembalikan isi baru penuh.
+    await writeFile(path.join(root, "big.txt"), "z".repeat(5000), "utf8");
+    const changed = await files.read("big.txt", undefined, undefined, "agent", undefined, first.version);
+    expect(changed.unchanged).toBeUndefined();
+    expect(changed.content).toBe("z".repeat(5000));
     const s1 = await files.read("small.txt");
     const s2 = await files.read("small.txt", undefined, undefined, "agent", undefined, s1.version);
     expect(s2.unchanged).toBe(true);
-    // Baca UI tidak pernah di-stub.
-    const ui = await files.read("big.txt", undefined, undefined, "ui");
-    expect(ui.content.length).toBe(5000);
+    // Baca UI tidak pernah di-stub walau if_version dikirim.
+    const ui = await files.read("small.txt", undefined, undefined, "ui", undefined, s1.version);
+    expect(ui.content).toBe("kecil");
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it("loadProjectRules memuat AGENTS.md hingga 8000 karakter tanpa terpotong di 3000", async () => {
+    const root = await makeRoot();
+    const tailMarker = "ATURAN_BAGIAN_BAWAH_WAJIB_TERBACA";
+    const rulesBody = "A".repeat(4500) + "\n" + tailMarker;
+    await writeFile(path.join(root, "AGENTS.md"), rulesBody, "utf8");
+    const loaded = await loadProjectRules(root);
+    expect(loaded.truncated).toBe(false);
+    expect(loaded.text).toContain(tailMarker);
+    // Di atas 8000 karakter baru ditandai truncated=true.
+    await writeFile(path.join(root, "AGENTS.md"), "B".repeat(9000), "utf8");
+    const longLoaded = await loadProjectRules(root);
+    expect(longLoaded.truncated).toBe(true);
     await rm(root, { recursive: true, force: true });
   });
 });
@@ -437,6 +463,7 @@ beforeAll(async () => {
   const { cp } = await import("node:fs/promises");
   await cp(fixtureSrc, workRoot, { recursive: true });
   await writeFile(path.join(workRoot, "devbridge.config.json"), JSON.stringify({
+    mcpToolMode: "full",
     tasks: { halo: { cmd: process.execPath, args: ["--version"], timeoutMs: 30_000 } },
     policy: { git_restore: "allow" },
     verify: { quick: [{ task: "halo" }] },
@@ -446,6 +473,12 @@ beforeAll(async () => {
   await writeFile(path.join(workRoot, ".devbridge", "skills", "verify-change", "SKILL.md"),
     "---\nname: verify-change\ndescription: Pastikan perubahan tidak merusak project.\nwhen: setelah tiap kelompok perubahan\n---\n1. Jalankan verify_project quick.\n2. Ulangi sampai hijau.\n", "utf8");
   started = await startDevBridge({ root: workRoot, port: 0, tunnel: "off", withWatcher: false });
+  // Fixture ini menguji workflow agent yang sudah diotorisasi, bukan default Restricted Operations.
+  started.ctx.executionMode = "autonomous-safe";
+  started.ctx.config.securityProfile = "safe";
+  started.ctx.policy.setModePolicy(policyForExecutionMode("autonomous-safe"));
+  // Test ini secara khusus memverifikasi approval manual untuk run_command.
+  started.ctx.policy.setTrusted("run_command", "ask");
   base = `http://127.0.0.1:${started.port}`;
   token = started.ctx.token;
 });
@@ -574,6 +607,21 @@ describe("e2e: lapis SOP 1-5", () => {
     expect(listText).not.toContain("nilai-sangat-rahasia");
     const del = await fetch(`${base}/api/vault/TEST_Rahasia`, { method: "DELETE", headers: { "x-devbridge-key": key } });
     expect(((await del.json()) as any).removed).toBe(true);
+  });
+
+  it("search_and_read mengembalikan jendela konteks ±6 baris di sekitar hit", async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `const baris_${i + 1} = ${i === 9 ? '"TARGET_KONTEKS_LEBAR"' : i + 1};`);
+    await writeFile(path.join(workRoot, "src", "wide-context.ts"), lines.join("\n") + "\n", "utf8");
+    const res = toolData(await rpc("tools/call", {
+      name: "search_and_read",
+      arguments: { query: "TARGET_KONTEKS_LEBAR", path: "src/wide-context.ts" },
+    }));
+    expect(res.error).toBeUndefined();
+    const content = String(res.files?.[0]?.snippets?.[0]?.content ?? "");
+    // Baris 10 cocok -> jendela ±6 mencakup baris 4 s.d. baris 16 (tidak lagi hanya ±2).
+    expect(content).toContain("baris_4");
+    expect(content).toContain("baris_10");
+    expect(content).toContain("baris_16");
   });
 
   it("GET /mcp probe validator: 200 untuk probe biasa, 405 untuk SSE", async () => {

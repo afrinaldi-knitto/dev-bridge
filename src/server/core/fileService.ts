@@ -13,6 +13,7 @@ import { GuardError, ToolError, isDenied, isWriteDenied, matchGlob, relPosix, re
 import { detectBom, detectEol, normalizeEol, restoreEol, sha256 } from "./versioning.js";
 import type { EventBus } from "../util/eventBus.js";
 import { freshEnv, resolveCommand } from "./commandEnv.js";
+import { checkQuickSyntax, type SyntaxIssue } from "./tsIntelligence.js";
 
 export interface Limits {
   maxReadBytes: number;
@@ -27,9 +28,49 @@ export interface ReadResult {
   content: string;
   version: string;
   totalLines: number;
+  startLine?: number;
+  endLine?: number;
   truncated: boolean;
   /** true bila isi dikosongkan karena file tidak berubah sejak bacaan sebelumnya (read-less). */
   unchanged?: boolean;
+}
+
+export interface StrReplaceEdit {
+  old_str: string;
+  new_str: string;
+}
+
+/** Format konten teks dengan prefix nomor baris (`12| ...`) agar referensi baris model selalu akurat. */
+export function formatWithLineNumbers(content: string, startLine = 1): string {
+  if (!content) return "";
+  const lines = content.split("\n");
+  return lines.map((line, i) => `${startLine + i}| ${line}`).join("\n");
+}
+
+/** Cari 2-3 baris terdekat saat NO_MATCH agar model bisa memperbaiki typo/indentasi tanpa baca ulang seluruh file. */
+function findNearestLines(normFile: string, needle: string, maxHints = 3): Array<{ line: number; text: string }> {
+  const firstNonEmpty = needle.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
+  if (!firstNonEmpty) return [];
+  const needleTokens = new Set(firstNonEmpty.toLowerCase().split(/[^a-z0-9_]+/).filter((t) => t.length >= 2));
+  const lines = normFile.split("\n");
+  const scored: Array<{ line: number; text: string; score: number }> = [];
+  const lowerFirst = firstNonEmpty.toLowerCase();
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    let score = 0;
+    if (lower === lowerFirst) score = 100;
+    else if (lower.includes(lowerFirst) || lowerFirst.includes(lower)) score = 60;
+    else if (needleTokens.size > 0) {
+      let overlap = 0;
+      for (const tok of needleTokens) if (lower.includes(tok)) overlap++;
+      score = Math.round((overlap / needleTokens.size) * 50);
+    }
+    if (score >= 20) scored.push({ line: i + 1, text: trimmed.slice(0, 180), score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.line - b.line);
+  return scored.slice(0, maxHints).map(({ line, text }) => ({ line, text }));
 }
 
 const SKIP_DIRS = new Set([".git", "node_modules", ".devbridge", "dist"]);
@@ -167,11 +208,15 @@ export class FileService {
     this.opts.bus.emitEvent({ type: "file.changed", path: rel, version, source });
   }
 
-  // Cache bacaan terakhir per path untuk stub read-less (file tak berubah -> konten tidak dikirim ulang).
-  private readCache = new Map<string, { version: string; at: number }>();
-
-  async read(userPath: string, startLine?: number, endLine?: number, source: "agent" | "ui" = "agent", maxChars?: number, ifVersion?: string): Promise<ReadResult> {
-    void source;
+  async read(
+    userPath: string,
+    startLine?: number,
+    endLine?: number,
+    source: "agent" | "ui" = "agent",
+    maxChars?: number,
+    ifVersion?: string,
+    opts: { lineNumbers?: boolean } = {},
+  ): Promise<ReadResult> {
     const abs = await this.safe(userPath);
     // Tolak file raksasa di muka (stat) — jangan muat puluhan MB ke memori untuk dipotong.
     const st = await stat(abs).catch((e: any) => {
@@ -192,26 +237,20 @@ export class FileService {
     const lines = raw.split("\n");
     const totalLines = lines.length;
     const relPath = this.rel(abs);
-    const prevRead = this.readCache.get(relPath);
-    this.readCache.set(relPath, { version, at: Date.now() });
-    // Read-less: bacaan penuh berulang atas file yang tidak berubah tidak dikirim ulang.
-    // Jalur eksplisit: agent mengirim if_version dari bacaan sebelumnya.
-    // Jalur otomatis: bacaan penuh yang sama <2 menit lalu untuk file >2000 char.
-    if (source === "agent" && startLine === undefined && endLine === undefined && maxChars === undefined) {
-      const bytes = Buffer.byteLength(raw, "utf8");
-      if (ifVersion && ifVersion === version) {
-        return { path: relPath, content: "", version, totalLines, truncated: false, unchanged: true };
-      }
-      if (prevRead && prevRead.version === version && Date.now() - prevRead.at < 120_000 && raw.length > 2000 && bytes <= this.limits.maxReadBytes) {
-        return { path: relPath, content: "", version, totalLines, truncated: false, unchanged: true };
-      }
+    // Read-less eksplisit: konten hanya dikosongkan bila pemanggil mengirim if_version yang cocok
+    // (membuktikan versi tersebut masih ada di konteks model). Auto-stub berbasis waktu lintas
+    // agent/sesi dihapus agar sesi baru atau pasca-compaction tidak pernah menerima isi kosong.
+    if (source === "agent" && startLine === undefined && endLine === undefined && maxChars === undefined && ifVersion && ifVersion === version) {
+      return { path: relPath, content: "", version, totalLines, truncated: false, unchanged: true };
     }
     let content = raw;
     let truncated = false;
+    let resolvedStart = 1;
+    let resolvedEnd = totalLines;
     if (startLine !== undefined || endLine !== undefined) {
-      const s = Math.max(1, startLine ?? 1);
-      const e = Math.min(totalLines, endLine ?? totalLines);
-      content = lines.slice(s - 1, e).join("\n");
+      resolvedStart = Math.max(1, startLine ?? 1);
+      resolvedEnd = Math.min(totalLines, endLine ?? totalLines);
+      content = lines.slice(resolvedStart - 1, resolvedEnd).join("\n");
     } else if (maxChars !== undefined && content.length > maxChars) {
       // Batas eksplisit dari agent: hemat token, file utuh tetap bisa dibaca per rentang baris.
       content = content.slice(0, maxChars);
@@ -220,7 +259,61 @@ export class FileService {
       content = raw.slice(0, this.limits.maxReadBytes);
       truncated = true;
     }
-    return { path: this.rel(abs), content, version, totalLines, truncated };
+    if (opts.lineNumbers) {
+      content = formatWithLineNumbers(content, resolvedStart);
+    }
+    return {
+      path: relPath,
+      content,
+      version,
+      totalLines,
+      ...(startLine !== undefined || endLine !== undefined || opts.lineNumbers ? { startLine: resolvedStart, endLine: resolvedEnd } : {}),
+      truncated,
+    };
+  }
+
+  /** Baca beberapa file atau rentang baris sekaligus dalam 1 panggilan dengan batas total karakter. */
+  async readMany(
+    items: Array<{ path: string; start_line?: number; end_line?: number; if_version?: string }>,
+    opts: { lineNumbers?: boolean; maxTotalChars?: number } = {},
+  ): Promise<{
+    files: Array<(ReadResult & { ok: true }) | { path: string; ok: false; error: string; message: string }>;
+    returnedChars: number;
+    truncated: boolean;
+  }> {
+    const budget = Math.max(1000, Math.min(opts.maxTotalChars ?? 60_000, 200_000));
+    const lineNumbers = opts.lineNumbers ?? true;
+    let used = 0;
+    let anyTruncated = false;
+    const files: Array<(ReadResult & { ok: true }) | { path: string; ok: false; error: string; message: string }> = [];
+    for (const item of items.slice(0, 12)) {
+      const remaining = Math.max(0, budget - used);
+      if (remaining === 0) {
+        anyTruncated = true;
+        files.push({ path: item.path, ok: false, error: "BUDGET_EXCEEDED", message: "Batas max_total_chars tercapai; baca file ini terpisah dengan read_file." });
+        continue;
+      }
+      try {
+        const res = await this.read(item.path, item.start_line, item.end_line, "agent", item.start_line === undefined && item.end_line === undefined ? remaining : undefined, item.if_version, { lineNumbers });
+        let content = res.content;
+        let truncated = res.truncated;
+        if (content.length > remaining) {
+          content = content.slice(0, remaining);
+          truncated = true;
+        }
+        if (truncated) anyTruncated = true;
+        used += content.length;
+        files.push({ ...res, content, truncated, ok: true });
+      } catch (e: any) {
+        files.push({
+          path: item.path,
+          ok: false,
+          error: String(e?.code ?? "INTERNAL"),
+          message: String(e?.message ?? e),
+        });
+      }
+    }
+    return { files, returnedChars: used, truncated: anyTruncated };
   }
 
   async write(
@@ -230,7 +323,7 @@ export class FileService {
     createOnly = false,
     source: "agent" | "ui" = "agent",
     opts: { allowShrink?: boolean } = {},
-  ): Promise<{ path: string; version: string; checkpointId: string | null; created: boolean }> {
+  ): Promise<{ path: string; version: string; checkpointId: string | null; created: boolean; syntaxErrors?: SyntaxIssue[] }> {
     if (Buffer.byteLength(content, "utf8") > this.limits.maxWriteBytes)
       throw new ToolError("TOO_LARGE", `konten melebihi batas ${this.limits.maxWriteBytes} byte`);
     const abs = await this.safe(userPath);
@@ -267,17 +360,26 @@ export class FileService {
     await atomicWrite(abs, content);
     const version = sha256(content);
     this.emit(rel, version, source);
-    return { path: rel, version, checkpointId, created: existing === null };
+    const syntaxErrors = source === "agent" ? checkQuickSyntax(rel, content) : [];
+    return { path: rel, version, checkpointId, created: existing === null, ...(syntaxErrors.length ? { syntaxErrors } : {}) };
   }
 
-  async strReplace(
+  /**
+   * Terapkan beberapa penggantian unik dalam satu file secara ATOMIK (all-or-nothing).
+   * Seluruh `old_str` dicocokkan terhadap isi file sebelum penulisan dan tidak boleh tumpang tindih.
+   * Saat NO_MATCH, sertakan `nearestLines` agar model langsung melihat baris terdekat tanpa baca ulang penuh.
+   */
+  async strReplaceBatch(
     userPath: string,
-    oldStr: string,
-    newStr: string,
+    edits: StrReplaceEdit[],
     expectedVersion?: string,
     source: "agent" | "ui" = "agent",
-  ): Promise<{ path: string; version: string; checkpointId: string | null }> {
-    if (!oldStr) throw new ToolError("NO_MATCH", "old_str kosong");
+  ): Promise<{ path: string; version: string; checkpointId: string | null; editsApplied: number; syntaxErrors?: SyntaxIssue[] }> {
+    if (!Array.isArray(edits) || edits.length === 0) throw new ToolError("INVALID_ARGS", "daftar edits kosong");
+    if (edits.length > 50) throw new ToolError("INVALID_ARGS", "maksimal 50 edits per panggilan str_replace");
+    for (let i = 0; i < edits.length; i++) {
+      if (!edits[i]?.old_str) throw new ToolError("NO_MATCH", `old_str kosong pada edit #${i}`);
+    }
     const abs = await this.safe(userPath);
     const rel = this.rel(abs);
     this.assertWritable(rel, source);
@@ -289,30 +391,73 @@ export class FileService {
       throw e;
     }
     const curVersion = sha256(raw);
-    if (expectedVersion && curVersion !== expectedVersion)
+    if (expectedVersion && curVersion !== expectedVersion) {
       throw new ToolError("VERSION_CONFLICT", `versi file berubah sejak dibaca: ${rel}`, { currentVersion: curVersion, hint: "read_file ulang, lalu kirim expected_version terbaru." });
+    }
     const eol = detectEol(raw);
     const bom = detectBom(raw);
     const norm = normalizeEol(raw);
-    const needle = normalizeEol(oldStr);
-    const repl = normalizeEol(newStr);
-    const idx: number[] = [];
-    for (let i = norm.indexOf(needle); i !== -1; i = norm.indexOf(needle, i + needle.length)) idx.push(i);
-    if (idx.length === 0)
-      throw new ToolError("NO_MATCH", `old_str tidak ditemukan di ${rel}`, { hint: "read_file ulang dan salin teks persis, termasuk indentasi." });
-    if (idx.length > 1)
-      throw new ToolError("AMBIGUOUS_MATCH", `old_str muncul ${idx.length} kali di ${rel}`, {
-        matches: idx.map((i) => ({ line: norm.slice(0, i).split("\n").length })),
-        hint: "Tambahkan beberapa baris konteks di sekitar old_str agar unik.",
-      });
-    const out = norm.slice(0, idx[0]!) + repl + norm.slice(idx[0]! + needle.length);
+
+    const spans: Array<{ editIndex: number; start: number; end: number; repl: string }> = [];
+    for (let i = 0; i < edits.length; i++) {
+      const needle = normalizeEol(edits[i]!.old_str);
+      const repl = normalizeEol(edits[i]!.new_str);
+      const idx: number[] = [];
+      for (let pos = norm.indexOf(needle); pos !== -1; pos = norm.indexOf(needle, pos + needle.length)) idx.push(pos);
+      if (idx.length === 0) {
+        const nearestLines = findNearestLines(norm, needle);
+        throw new ToolError("NO_MATCH", `old_str tidak ditemukan di ${rel}${edits.length > 1 ? ` (edit #${i})` : ""}`, {
+          ...(edits.length > 1 ? { editIndex: i } : {}),
+          ...(nearestLines.length ? { nearestLines } : {}),
+          hint: nearestLines.length
+            ? "Periksa nearestLines di atas (mungkin berbeda spasi/indentasi) atau read_file pada rentang baris tersebut."
+            : "read_file ulang dan salin teks persis, termasuk indentasi.",
+        });
+      }
+      if (idx.length > 1) {
+        throw new ToolError("AMBIGUOUS_MATCH", `old_str muncul ${idx.length} kali di ${rel}${edits.length > 1 ? ` (edit #${i})` : ""}`, {
+          ...(edits.length > 1 ? { editIndex: i } : {}),
+          matches: idx.map((pos) => ({ line: norm.slice(0, pos).split("\n").length })),
+          hint: "Tambahkan beberapa baris konteks di sekitar old_str agar unik.",
+        });
+      }
+      spans.push({ editIndex: i, start: idx[0]!, end: idx[0]! + needle.length, repl });
+    }
+
+    // Pastikan tidak ada dua edit yang saling bertumpuk rentangnya (validasi sebelum tulis).
+    const sortedAsc = [...spans].sort((a, b) => a.start - b.start);
+    for (let i = 1; i < sortedAsc.length; i++) {
+      if (sortedAsc[i]!.start < sortedAsc[i - 1]!.end) {
+        throw new ToolError("AMBIGUOUS_MATCH", `edit #${sortedAsc[i - 1]!.editIndex} dan edit #${sortedAsc[i]!.editIndex} saling tumpang tindih di ${rel}`, {
+          hint: "Gabungkan dua perubahan yang berdekatan/bertumpuk menjadi satu blok old_str/new_str.",
+        });
+      }
+    }
+
+    // Terapkan dari offset terbesar ke terkecil agar offset edit sebelumnya tidak bergeser.
+    let out = norm;
+    for (const s of [...sortedAsc].reverse()) {
+      out = out.slice(0, s.start) + s.repl + out.slice(s.end);
+    }
+
     const final = restoreEol(out, eol, bom);
     if (Buffer.byteLength(final, "utf8") > this.limits.maxWriteBytes) throw new ToolError("TOO_LARGE", "hasil edit melebihi batas ukuran tulis");
     const checkpointId = await this.maybeCheckpoint(rel, abs);
     await atomicWrite(abs, final);
     const version = sha256(final);
     this.emit(rel, version, source);
-    return { path: rel, version, checkpointId };
+    const syntaxErrors = source === "agent" ? checkQuickSyntax(rel, final) : [];
+    return { path: rel, version, checkpointId, editsApplied: edits.length, ...(syntaxErrors.length ? { syntaxErrors } : {}) };
+  }
+
+  async strReplace(
+    userPath: string,
+    oldStr: string,
+    newStr: string,
+    expectedVersion?: string,
+    source: "agent" | "ui" = "agent",
+  ): Promise<{ path: string; version: string; checkpointId: string | null; editsApplied: number; syntaxErrors?: SyntaxIssue[] }> {
+    return this.strReplaceBatch(userPath, [{ old_str: oldStr, new_str: newStr }], expectedVersion, source);
   }
 
   // ----------------------------- BINER -----------------------------

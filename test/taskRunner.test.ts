@@ -71,6 +71,28 @@ describe("TaskRunner", () => {
     if (job!.status === "running") r.cancel(job!.id);
   });
 
+  it("snapshot pada output >8000 char menyertakan head dan tail sekaligus, dan since>0 tetap bisa paging", async () => {
+    const r = runner();
+    const script = [
+      "console.log('HEAD_ROOT_CAUSE_ERROR');",
+      "console.log('M'.repeat(12000));",
+      "console.log('TAIL_FINAL_SUMMARY');",
+    ].join(" ");
+    const out: any = await r.runAdHoc({ cmd: process.execPath, args: ["-e", script] }, 10);
+    expect(out.status).toBe("done");
+    expect(out.truncated).toBe(true);
+    expect(out.output).toContain("HEAD_ROOT_CAUSE_ERROR");
+    expect(out.output).toContain("TAIL_FINAL_SUMMARY");
+    expect(out.output).toContain("since=2500");
+
+    // Paging eksplisit dari since=2500 tetap mengembalikan potongan tengah secara berurutan.
+    const job = r.getJob(out.job_id)!;
+    const mid = r.snapshot(job, 2500);
+    expect(mid.output.length).toBeGreaterThan(0);
+    expect(mid.output).toContain("MMMM");
+    expect(mid.nextOffset).toBeGreaterThan(2500);
+  });
+
   it("cleanEnv meneruskan direktori profil/konfigurasi (case-insensitive) tetapi tetap membuang secret", () => {
     const out = cleanEnv({
       PATH: "C:\\Windows\\System32",
