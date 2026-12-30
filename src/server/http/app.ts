@@ -660,7 +660,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
         signal: AbortSignal.timeout(15_000),
       });
       const text = await r.text();
-      res.json({ ok: r.ok, status: r.status, via: base, bodyPreview: text.slice(0, 400) });
+      res.json({ ok: r.ok, status: r.status, via: `${base}/mcp`, bodyPreview: text.slice(0, 400) });
     } catch (e: any) {
       res.json({ ok: false, error: String(e?.message ?? e) });
     }

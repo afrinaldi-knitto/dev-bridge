@@ -39,6 +39,8 @@ export function installSupervisedTunnelProxy(ctx: Ctx) {
         urlMcp: msg.info.urlMcp ?? null,
         lastError: msg.info.lastError ?? null,
       };
+      // /api/connection & /api/tunnel/test membaca properti ini, bukan info().
+      t.publicUrl = last.publicUrl ?? undefined;
       // Emit ke bus agar UI SSE ikut update.
       ctx.bus.emitEvent({ type: "tunnel.status", status: last.status, url: last.publicUrl ?? undefined });
     }
