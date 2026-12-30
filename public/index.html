@@ -405,6 +405,87 @@
     .layout.drawer-open .right-panel { display:flex; position:fixed; top:56px; right:0; bottom:0; width:min(340px,100%); z-index:20; }
   }
   @media (max-width:820px) { .layout { grid-template-columns:minmax(0,1fr); } }
+/* ---------- Pustaka Skill ---------- */
+#skillCard.on { display:flex; flex-direction:column; gap:12px; }
+#skillCard .card-title { margin-bottom:0; }
+.sk-sub { color:var(--mut); font-size:12px; margin-top:-6px; }
+.btn.sk-primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+.btn.sk-primary:hover:not(:disabled) { filter:brightness(1.1); }
+.sk-list { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:var(--r); overflow:clip; background:var(--bg); }
+.sk-item { background:var(--panel); border-bottom:1px solid var(--line-soft); transition:background-color .15s ease; }
+.sk-item:last-child { border-bottom:0; }
+.sk-item:hover { background:#111827; }
+.sk-item[open] { background:var(--card); }
+.sk-item summary { list-style:none; cursor:pointer; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; padding:10px 12px; user-select:none; }
+.sk-item summary::-webkit-details-marker { display:none; }
+.sk-chev { width:14px; height:14px; color:var(--faint); transition:transform .15s ease, color .15s ease; flex:none; }
+.sk-item:hover .sk-chev, .sk-item[open] .sk-chev { color:var(--text); }
+.sk-item[open] .sk-chev { transform:rotate(90deg); }
+.sk-sum-main { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
+.sk-name { font-family:Consolas,"Cascadia Mono",ui-monospace,monospace; font-size:12px; font-weight:600; color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sk-badge { display:inline-flex; align-items:center; font-size:10px; font-weight:600; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--mut); white-space:nowrap; }
+.sk-badge.global { background:var(--acc-bg); border-color:rgba(91,141,239,.4); color:#93C5FD; }
+.sk-badge.scoped { background:var(--ok-bg); border-color:rgba(63,185,80,.35); color:var(--ok-t); }
+.sk-body { display:grid; gap:10px; padding:10px 12px 12px 36px; border-top:1px solid var(--line-soft); }
+.sk-desc { margin:0; font-size:12px; line-height:1.55; color:#C9D1D9; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.sk-desc code { font-family:Consolas,"Cascadia Mono",ui-monospace,monospace; font-size:11px; background:#1A2332; border:1px solid var(--line); color:var(--text); padding:0 5px; border-radius:4px; }
+.sk-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.sk-scope-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.sk-scope-lbl { font-size:11px; color:var(--mut); }
+.sk-chip { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 8px; border-radius:999px; font-size:11px; background:var(--acc-bg); border:1px solid rgba(91,141,239,.35); color:#93C5FD; white-space:nowrap; max-width:180px; }
+.sk-chip.proj { background:#1A2332; border-color:var(--line); color:var(--text); font-family:Consolas,"Cascadia Mono",monospace; font-size:10px; }
+.sk-chip.more { background:#1A2332; border-color:var(--line); color:var(--mut); font-family:Consolas,"Cascadia Mono",monospace; font-size:10px; }
+.sk-chip-x { border:0; background:none; color:inherit; opacity:.7; cursor:pointer; padding:0 1px; font-size:12px; line-height:1; }
+.sk-chip-x:hover { opacity:1; }
+.sk-actions { display:flex; align-items:center; gap:6px; margin-left:auto; flex:none; }
+.sk-row { display:flex; gap:10px; align-items:center; justify-content:space-between; margin:0; }
+.sk-found-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-top:6px; }
+.sk-found-title { display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:var(--text); }
+.sk-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.sk-search { flex:1 1 200px; min-width:160px; height:30px; padding:0 10px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; font-size:12px; }
+.sk-search:focus { outline:none; border-color:var(--acc); }
+.sk-filters { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
+.sk-fchip { height:24px; padding:0 9px; border-radius:999px; border:1px solid var(--line); background:transparent; color:var(--mut); font:inherit; font-size:11px; cursor:pointer; white-space:nowrap; }
+.sk-fchip:hover { color:var(--text); background:#151E2C; }
+.sk-fchip[aria-pressed="true"] { background:var(--acc-bg); border-color:rgba(91,141,239,.4); color:#93C5FD; }
+.sk-catalog { max-height:360px; overflow-y:auto; overscroll-behavior:contain; border:1px solid var(--line); border-radius:var(--r); background:var(--bg); }
+.sk-cat-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 12px; border-bottom:1px solid var(--line-soft); background:var(--panel); transition:background-color .15s ease; }
+.sk-cat-row:last-child { border-bottom:0; }
+.sk-cat-row:hover { background:var(--card); }
+.sk-cat-info { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-width:0; }
+.sk-src { display:inline-flex; align-items:center; font-size:10px; font-weight:500; padding:1px 6px; border-radius:5px; white-space:nowrap; background:#1A2332; color:var(--mut); }
+.sk-src.cursor { background:rgba(56,189,248,.13); color:#7DD3FC; }
+.sk-src.claude { background:rgba(251,146,60,.13); color:#FDBA74; }
+.sk-src.agents { background:rgba(188,140,255,.14); color:#D8B4FE; }
+.sk-src.opencode { background:rgba(63,185,80,.13); color:var(--ok-t); }
+.sk-empty { padding:20px 14px; text-align:center; color:var(--mut); display:grid; gap:8px; justify-items:center; }
+.sk-pop { position:fixed; z-index:40; width:min(290px, calc(100vw - 24px)); padding:10px; border-radius:10px; border:1px solid #2A3850; background:var(--card); box-shadow:0 16px 40px rgba(0,0,0,.55); display:grid; gap:8px; }
+.sk-pop-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; font-weight:600; color:var(--text); }
+.sk-pop-opts { max-height:210px; overflow-y:auto; overscroll-behavior:contain; display:grid; gap:2px; }
+.sk-pop-opt { display:flex; align-items:center; gap:8px; padding:5px 7px; border-radius:6px; cursor:pointer; font-size:12px; }
+.sk-pop-opt:hover { background:#1A2332; }
+.sk-pop-opt input { accent-color:var(--acc); cursor:pointer; }
+.sk-pop-opt.is-global { font-weight:600; color:#93C5FD; border-bottom:1px solid var(--line-soft); border-radius:6px 6px 0 0; padding-bottom:7px; margin-bottom:2px; }
+.sk-pop-foot { display:flex; align-items:center; justify-content:space-between; padding-top:6px; border-top:1px solid var(--line-soft); font-size:11px; color:var(--mut); }
+#skillDlg { width:min(920px,94vw); max-width:94vw; padding:16px; border-radius:12px; border:1px solid #2A3850; background:var(--panel); color:var(--text); box-shadow:0 24px 60px rgba(0,0,0,.65); }
+#skillDlg::backdrop { background:rgba(2,6,23,.72); backdrop-filter:blur(2px); }
+.sk-dlg-head { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--line-soft); }
+.sk-dlg-head h3 { margin:0; font-family:Consolas,"Cascadia Mono",monospace; font-size:14px; }
+.sk-view { display:grid; grid-template-columns:minmax(0,220px) minmax(0,1fr); gap:12px; }
+.sk-tree, .sk-view pre { max-height:65vh; overflow:auto; margin:0; }
+.sk-tree button { display:block; width:100%; text-align:left; background:none; border:0; border-radius:6px; padding:5px 8px; color:var(--text); font:inherit; cursor:pointer; overflow-wrap:anywhere; }
+.sk-tree button:hover { background:#151E2C; }
+.sk-tree button.sk-nested { padding-left:20px; }
+.sk-tree button.on { background:var(--acc-bg); color:var(--acc); }
+.sk-view pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.55; }
+@media (max-width:640px) {
+  .sk-body { padding-left:12px; }
+  .sk-actions { margin-left:0; width:100%; justify-content:flex-end; }
+  .sk-view { grid-template-columns:minmax(0,1fr); }
+}
+@media (prefers-reduced-motion:reduce) {
+  .sk-item, .sk-chev, .sk-cat-row { transition-duration:0.01ms !important; }
+}
 </style>
 </head>
 <body>
@@ -523,6 +604,17 @@
         <button id="saveExecutionModeBtn" class="btn sm primary" type="button">Simpan Mode</button>
       </div>
       <div class="muted small" style="margin-top:8px">Semua mode tetap tunduk pada kill switch, path guard, klasifikasi risiko, dan penolakan pola berbahaya.</div>
+    </section>
+
+    <section class="card" id="skillCard">
+      <div class="card-title">Pustaka Skill <span class="count" id="skillCount"></span><span class="spacer"></span><button type="button" id="skillScanBtn" class="btn sm">Pindai</button><button type="button" id="skillAddBtn" class="btn sm sk-primary">Unggah .skill / .zip</button></div>
+      <div class="sk-sub">Atur cakupan skill per project lewat popover tanpa memperpanjang kartu dengan daftar checkbox.</div>
+      <input type="file" id="skillUpload" accept=".skill,.zip" hidden>
+      <div id="skillError" class="small" style="color:var(--warn);overflow-wrap:anywhere"></div>
+      <div id="skillList" class="small"></div>
+      <div id="skillFound" class="small"></div>
+      <div id="skillScopePop" class="sk-pop" role="dialog" aria-label="Atur scope project" hidden></div>
+      <dialog id="skillDlg"></dialog>
     </section>
 
     <section class="card" id="mcpCard">
@@ -2256,6 +2348,296 @@ async function refreshMcpDiscovery() {
     if (scanBtn) { scanBtn.disabled = false; scanBtn.textContent = "Pindai"; }
   }
 }
+const skEl = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const skErr = (m) => { const el = document.getElementById("skillError"); if (el) el.textContent = m || ""; };
+const skRun = async (fn) => { skErr(""); try { await fn(); } catch (e) { skErr(e.message || "Gagal"); } };
+const skUrl = (name) => "/api/skills/" + encodeURIComponent(name);
+const skChevron = () => {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2.2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("class", "sk-chev");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(ns, "path");
+  p.setAttribute("d", "m9 18 6-6-6-6");
+  svg.append(p);
+  return svg;
+};
+const skInlineCode = (text) => {
+  const frag = document.createDocumentFragment();
+  const str = String(text || "");
+  const re = /`([^`]+)`/g;
+  let last = 0; let m;
+  while ((m = re.exec(str))) {
+    if (m.index > last) frag.append(document.createTextNode(str.slice(last, m.index)));
+    frag.append(skEl("code", {}, m[1]));
+    last = re.lastIndex;
+  }
+  if (last < str.length) frag.append(document.createTextNode(str.slice(last)));
+  return frag;
+};
+const skDedupeSources = (agent, also) => [...new Set([agent, ...(Array.isArray(also) ? also : [])].map((v) => String(v || "").trim()).filter(Boolean))];
+const skSrcClass = (src) => {
+  const k = src.toLowerCase();
+  if (k.includes("cursor")) return "cursor";
+  if (k.includes("claude")) return "claude";
+  if (k.includes("agent")) return "agents";
+  if (k.includes("opencode")) return "opencode";
+  return "";
+};
+let skScopeState = { skill: null, projects: [], query: "", anchor: null };
+let skFoundState = { found: [], query: "", source: "Semua" };
+const skClosePop = () => {
+  const pop = document.getElementById("skillScopePop");
+  if (pop) pop.hidden = true;
+  skScopeState.skill = null;
+  skScopeState.anchor = null;
+};
+const skSaveTarget = (skill, target) => skRun(async () => {
+  await api(skUrl(skill.name), { method: "PUT", body: JSON.stringify({ target }) });
+  skill.target = target;
+  await renderSkills(skill.name);
+});
+function skRenderPop() {
+  const pop = document.getElementById("skillScopePop");
+  const s = skScopeState.skill;
+  if (!pop || !s) return;
+  const search = skEl("input", { className: "sk-search", type: "search", placeholder: "Cari project...", value: skScopeState.query, ariaLabel: "Cari project" });
+  search.oninput = (ev) => { skScopeState.query = ev.target.value; renderPopOpts(); };
+  const opts = skEl("div", { className: "sk-pop-opts" });
+  const footCount = skEl("span", {});
+  const updateCount = () => {
+    footCount.textContent = s.target === "*" ? "Global aktif" : (Array.isArray(s.target) ? s.target.length : 0) + " project dipilih";
+  };
+  const renderPopOpts = () => {
+    opts.replaceChildren();
+    const gCb = skEl("input", { type: "checkbox", checked: s.target === "*" });
+    gCb.onchange = () => {
+      const next = gCb.checked ? "*" : [];
+      skSaveTarget(s, next).then(() => { updateCount(); renderPopOpts(); });
+    };
+    opts.append(skEl("label", { className: "sk-pop-opt is-global" }, gCb, "Global (semua project)"));
+    const curQ = skScopeState.query.trim().toLowerCase();
+    const list = skScopeState.projects.filter((p) => !curQ || String(p.name || p.id).toLowerCase().includes(curQ));
+    if (!list.length) opts.append(skEl("div", { className: "muted small", style: "padding:6px 8px" }, "Project tidak ditemukan."));
+    for (const p of list) {
+      const isGlobal = s.target === "*";
+      const ids = Array.isArray(s.target) ? s.target : [];
+      const cb = skEl("input", { type: "checkbox", value: p.id, checked: isGlobal || ids.includes(p.id), disabled: isGlobal });
+      cb.onchange = () => {
+        const set = new Set(Array.isArray(s.target) ? s.target : []);
+        if (cb.checked) set.add(p.id); else set.delete(p.id);
+        skSaveTarget(s, [...set]).then(() => updateCount());
+      };
+      opts.append(skEl("label", { className: "sk-pop-opt" }, cb, skEl("span", { className: "mono" }, p.name)));
+    }
+    updateCount();
+  };
+  renderPopOpts();
+  const clearBtn = skEl("button", { type: "button", className: "btn sm danger-ghost", onclick: () => skSaveTarget(s, []).then(() => renderPopOpts()) }, "Kosongkan");
+  const head = skEl("div", { className: "sk-pop-head" }, skEl("span", { className: "mono" }, "Scope: " + s.name), skEl("button", { type: "button", className: "btn sm ghost", onclick: skClosePop }, "Tutup"));
+  pop.replaceChildren(head, search, opts, skEl("div", { className: "sk-pop-foot" }, footCount, clearBtn));
+  pop.hidden = false;
+  if (skScopeState.anchor) {
+    const r = skScopeState.anchor.getBoundingClientRect();
+    const pr = pop.getBoundingClientRect();
+    pop.style.top = Math.min(window.innerHeight - pr.height - 12, Math.max(12, r.bottom + 6)) + "px";
+    pop.style.left = Math.min(window.innerWidth - pr.width - 12, Math.max(12, r.left)) + "px";
+  }
+  search.focus();
+}
+function skOpenPop(skill, projects, anchor) {
+  if (skScopeState.skill && skScopeState.skill.name === skill.name && !document.getElementById("skillScopePop").hidden) {
+    skClosePop();
+    return;
+  }
+  skScopeState = { skill, projects, query: "", anchor };
+  skRenderPop();
+}
+document.addEventListener("click", (ev) => {
+  const pop = document.getElementById("skillScopePop");
+  if (pop && !pop.hidden && !pop.contains(ev.target) && !ev.target.closest("[data-sk-scope]")) skClosePop();
+});
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") skClosePop(); });
+
+async function renderSkills(openName) {
+  await skRun(async () => {
+    const [{ skills }, { projects = [] }] = await Promise.all([api("/api/skills"), api("/api/projects")]);
+    document.getElementById("skillCount").textContent = skills.length;
+    const list = document.getElementById("skillList");
+    list.replaceChildren();
+    if (!skills.length) {
+      list.append(skEl("div", { className: "sk-empty" }, "Belum ada skill. Pindai perangkat atau unggah .skill/.zip."));
+      return;
+    }
+    const projName = (id) => (projects.find((p) => p.id === id) || {}).name || id;
+    const wrap = skEl("div", { className: "sk-list" });
+    for (const s of skills) {
+      const global = s.target === "*";
+      const targetIds = Array.isArray(s.target) ? s.target : [];
+      const badgeCls = global ? "sk-badge global" : targetIds.length ? "sk-badge scoped" : "sk-badge";
+      const status = global ? "Global" : targetIds.length ? "Aktif di " + targetIds.length + " project" : "Belum dipasang";
+      const scopeBar = skEl("div", { className: "sk-scope-bar" }, skEl("span", { className: "sk-scope-lbl" }, "Scope:"));
+      if (global) {
+        const rm = skEl("button", { type: "button", className: "sk-chip-x", ariaLabel: "Lepas Global" }, "×");
+        rm.onclick = () => skSaveTarget(s, []);
+        scopeBar.append(skEl("span", { className: "sk-chip" }, "Global", rm));
+      } else {
+        const vis = targetIds.slice(0, 2);
+        for (const id of vis) {
+          const rm = skEl("button", { type: "button", className: "sk-chip-x", ariaLabel: "Lepas " + projName(id) }, "×");
+          rm.onclick = () => skSaveTarget(s, targetIds.filter((x) => x !== id));
+          scopeBar.append(skEl("span", { className: "sk-chip proj" }, projName(id), rm));
+        }
+        const rem = targetIds.length - vis.length;
+        if (rem > 0) scopeBar.append(skEl("span", { className: "sk-chip more", title: targetIds.slice(2).map(projName).join(", ") }, "+" + rem + " lainnya"));
+      }
+      const scopeBtn = skEl("button", { type: "button", className: "btn sm" }, "+ Atur scope");
+      scopeBtn.setAttribute("data-sk-scope", s.name);
+      scopeBtn.onclick = (ev) => { ev.stopPropagation(); skOpenPop(s, projects, scopeBtn); };
+      scopeBar.append(scopeBtn);
+
+      const view = skEl("button", { type: "button", className: "btn sm", onclick: () => viewSkill(s.name) }, "Lihat isi");
+      const del = skEl("button", { type: "button", className: "btn sm danger-ghost" }, "Hapus");
+      let delTimer = null;
+      del.onclick = () => skRun(async () => {
+        if (del.textContent === "Hapus") {
+          del.textContent = "Yakin hapus?";
+          clearTimeout(delTimer);
+          delTimer = setTimeout(() => { del.textContent = "Hapus"; }, 3500);
+          return;
+        }
+        clearTimeout(delTimer);
+        await api(skUrl(s.name), { method: "DELETE" });
+        skClosePop();
+        await renderSkills();
+      });
+      const desc = skEl("p", { className: "sk-desc" });
+      desc.append(skInlineCode(s.description || "Tidak ada deskripsi."));
+      wrap.append(skEl("details", { className: "sk-item", open: s.name === openName },
+        skEl("summary", {}, skChevron(), skEl("span", { className: "sk-sum-main" }, skEl("span", { className: "sk-name" }, s.name), skEl("span", { className: badgeCls }, status))),
+        skEl("div", { className: "sk-body" }, desc, skEl("div", { className: "sk-controls" }, scopeBar, skEl("div", { className: "sk-actions" }, view, del)))));
+    }
+    list.append(wrap);
+  });
+}
+function viewSkill(name) {
+  return skRun(async () => {
+    const { files } = await api(skUrl(name) + "/files");
+    const pre = skEl("pre", { className: "mono" });
+    const tree = skEl("div", { className: "sk-tree" });
+    const open = (file, btn) => skRun(async () => {
+      const r = await api(skUrl(name) + "/file?path=" + encodeURIComponent(file));
+      pre.textContent = r.content + (r.next_offset ? "\n\n[dipotong]" : "");
+      for (const b of tree.querySelectorAll("button")) b.classList.toggle("on", b === btn);
+    });
+    let folder = "";
+    for (const f of [...files].sort((a, b) => (a.includes("/") - b.includes("/")) || a.localeCompare(b))) {
+      const dir = f.slice(0, f.lastIndexOf("/") + 1);
+      if (dir !== folder) { folder = dir; tree.append(skEl("div", { className: "muted small", style: "padding:4px 8px" }, dir)); }
+      const b = skEl("button", { type: "button", className: dir ? "sk-nested" : "" }, f.slice(dir.length));
+      b.onclick = () => open(f, b);
+      tree.append(b);
+      if (f === "SKILL.md") open(f, b);
+    }
+    const dlg = document.getElementById("skillDlg");
+    dlg.replaceChildren(skEl("div", { className: "sk-dlg-head" }, skEl("h3", {}, name), skEl("button", { type: "button", className: "btn sm", onclick: () => dlg.close() }, "Tutup")), skEl("div", { className: "sk-view" }, tree, pre));
+    dlg.showModal();
+  });
+}
+function skRenderFound() {
+  const box = document.getElementById("skillFound");
+  if (!box) return;
+  const allFound = skFoundState.found;
+  if (!allFound.length) { box.replaceChildren(); return; }
+  const sources = ["Semua", ...new Set(allFound.flatMap((s) => skDedupeSources(s.agent, s.also)))];
+  const add = async (s) => api("/api/skills", { method: "POST", body: JSON.stringify({ source: s.path }) });
+  const allBtn = skEl("button", { type: "button", className: "btn sm" }, "Impor semua (0)");
+  allBtn.onclick = () => skRun(async () => {
+    const curQ = skFoundState.query.trim().toLowerCase();
+    const curFresh = allFound.filter((s) => {
+      const srcs = skDedupeSources(s.agent, s.also);
+      return !s.inLibrary && (skFoundState.source === "Semua" || srcs.includes(skFoundState.source)) && (!curQ || s.name.toLowerCase().includes(curQ) || srcs.some((v) => v.toLowerCase().includes(curQ)));
+    });
+    const failed = [];
+    for (const s of curFresh) { try { await add(s); s.inLibrary = true; } catch (e) { failed.push(s.name + ": " + e.message); } }
+    skRenderFound();
+    await renderSkills();
+    skErr(failed.join("; "));
+  });
+  const search = skEl("input", { className: "sk-search", type: "search", placeholder: "Cari skill atau sumber...", value: skFoundState.query, ariaLabel: "Cari skill yang ditemukan" });
+  const cat = skEl("div", { className: "sk-catalog" });
+  const paintRows = () => {
+    const curQ = skFoundState.query.trim().toLowerCase();
+    const rows = allFound.filter((s) => {
+      const srcs = skDedupeSources(s.agent, s.also);
+      const okSrc = skFoundState.source === "Semua" || srcs.includes(skFoundState.source);
+      const okQ = !curQ || s.name.toLowerCase().includes(curQ) || srcs.some((v) => v.toLowerCase().includes(curQ));
+      return okSrc && okQ;
+    });
+    const curFresh = rows.filter((s) => !s.inLibrary);
+    allBtn.disabled = !curFresh.length;
+    allBtn.textContent = "Impor semua (" + curFresh.length + ")";
+    cat.replaceChildren();
+    if (!rows.length) {
+      cat.append(skEl("div", { className: "sk-empty" },
+        skEl("span", {}, "Tidak ada skill yang cocok dengan filter."),
+        skEl("button", { type: "button", className: "btn sm", onclick: () => { skFoundState.query = ""; skFoundState.source = "Semua"; skRenderFound(); } }, "Reset filter")));
+      return;
+    }
+    for (const s of rows) {
+      const srcs = skDedupeSources(s.agent, s.also);
+      const btn = skEl("button", { type: "button", className: "btn sm", disabled: s.inLibrary }, s.inLibrary ? "Sudah ada" : "Impor");
+      btn.onclick = () => skRun(async () => { await add(s); s.inLibrary = true; btn.disabled = true; btn.textContent = "Sudah ada"; await renderSkills(); paintRows(); });
+      cat.append(skEl("div", { className: "sk-cat-row", title: s.path },
+        skEl("div", { className: "sk-cat-info" },
+          skEl("span", { className: "sk-name" }, s.name),
+          ...srcs.map((src) => skEl("span", { className: "sk-src " + skSrcClass(src) }, src))),
+        btn));
+    }
+  };
+  search.oninput = (ev) => { skFoundState.query = ev.target.value; paintRows(); };
+  const filters = skEl("div", { className: "sk-filters", role: "group", ariaLabel: "Filter sumber skill" },
+    ...sources.map((src) => {
+      const b = skEl("button", { type: "button", className: "sk-fchip", onclick: () => { skFoundState.source = src; skRenderFound(); } }, src === "Cursor bawaan" ? "Cursor" : src);
+      b.setAttribute("aria-pressed", String(skFoundState.source === src));
+      return b;
+    }));
+  paintRows();
+  box.replaceChildren(
+    skEl("div", { className: "sk-found-head" }, skEl("div", { className: "sk-found-title" }, "Ditemukan", skEl("span", { className: "count" }, String(allFound.length))), allBtn),
+    skEl("div", { className: "sk-toolbar" }, search, filters),
+    cat
+  );
+}
+document.getElementById("skillUpload").onchange = (ev) => skRun(async () => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  ev.target.value = "";
+  await api("/api/skills/upload?name=" + encodeURIComponent(file.name), { method: "POST", headers: { "content-type": "application/octet-stream" }, body: file });
+  await renderSkills();
+});
+document.getElementById("skillAddBtn").onclick = () => document.getElementById("skillUpload").click();
+document.getElementById("skillScanBtn").onclick = () => skRun(async () => {
+  const btn = document.getElementById("skillScanBtn");
+  btn.disabled = true; btn.textContent = "Memindai...";
+  try {
+    const { found } = await api("/api/skills/scan");
+    skFoundState.found = found;
+    skFoundState.query = "";
+    skFoundState.source = "Semua";
+    skRenderFound();
+  } finally {
+    btn.disabled = false; btn.textContent = "Pindai";
+  }
+});
+renderSkills();
+
 async function renderMcpServers(opts = {}) {
   try {
     const data = await api("/api/mcp/servers");
@@ -3037,7 +3419,8 @@ $("#updateBuildApplyBtn")?.addEventListener("click", async () => {
     const st = await api("/api/update/build-apply", { method: "POST", body: JSON.stringify({ requestedBy: "ui" }) });
     renderUpdate(st);
   } catch (e) {
-    renderUpdate({ status: "failed", message: "Gagal build/apply: " + (e?.message || e) });
+    if (e instanceof TypeError) { renderUpdate({ status: "restarting", message: "Koneksi terputus saat server restart. Memeriksa ulang..." }); setTimeout(refreshUpdate, 5000); }
+    else renderUpdate({ status: "failed", message: "Gagal build/apply: " + (e?.message || e) });
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3720,7 +4103,7 @@ loadAgents();
   bridge.append(span, $("#conn").closest("section"));
   const nav = el("nav", "snav");
   grid.append(bridge, nav);
-  [["#executionMode", "Mode eksekusi"], ["#mcpList", "MCP eksternal"], ["#agentRoster", "Agents & akses"], ["#updateStatus", "Update lokal"]].forEach(([q, label]) => {
+  [["#executionMode", "Mode eksekusi"], ["#mcpList", "MCP eksternal"], ["#skillList", "Pustaka Skill"], ["#agentRoster", "Agents & akses"], ["#updateStatus", "Update lokal"]].forEach(([q, label]) => {
     const pane = $(q).closest("section");
     const tab = el("button", "");
     tab.type = "button";

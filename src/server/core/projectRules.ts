@@ -1,6 +1,7 @@
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { ToolError } from "./pathGuard.js";
+import { assignedSkills, libraryDir, listSkillFiles, readFileInSkill } from "./skillLibrary.js";
 
 /**
  * Rules & skills milik project target (lapis 2–3 SOP):
@@ -16,6 +17,7 @@ export interface SkillSummary {
   description: string;
   when: string;
   path: string;
+  source?: "project" | "library" | "builtin";
 }
 
 export interface ProjectRules {
@@ -55,13 +57,22 @@ export async function loadProjectRules(root: string, maxChars = MAX_RULES_CHARS)
   return { text, sources, truncated };
 }
 
-function parseFrontMatter(content: string): Record<string, string> {
+export function parseFrontMatter(content: string): Record<string, string> {
   const out: Record<string, string> = {};
   const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!m) return out;
+  let key = "";
   for (const line of m[1]!.split(/\r?\n/)) {
+    if (key && /^\s+\S/.test(line)) {
+      out[key] = `${out[key]} ${line.trim()}`.trim();
+      continue;
+    }
+    key = "";
     const kv = line.match(/^([A-Za-z][\w-]*)\s*:\s*(.*)$/);
-    if (kv) out[kv[1]!.toLowerCase()] = kv[2]!.trim().replace(/^["']|["']$/g, "");
+    if (kv) {
+      key = kv[1]!.toLowerCase();
+      out[key] = kv[2]!.trim().replace(/^[>|][+-]?$/, "").replace(/^["']|["']$/g, "");
+    }
   }
   return out;
 }
@@ -139,7 +150,7 @@ Ubah permintaan singkat pengguna menjadi spesifikasi singkat yang tegas dulu:
   },
 };
 
-export async function listSkills(root: string): Promise<SkillSummary[]> {
+export async function listSkills(root: string, projectId?: string): Promise<SkillSummary[]> {
   const dir = path.join(root, ".devbridge", "skills");
   let entries: import("node:fs").Dirent[] = [];
   try {
@@ -165,22 +176,30 @@ export async function listSkills(root: string): Promise<SkillSummary[]> {
       description: fm.description || "",
       when: fm.when || "",
       path: `.devbridge/skills/${e.name}/SKILL.md`,
+      source: "project",
     });
+  }
+  // Pustaka pemilik (global / per project). Skill milik repo menang bila namanya sama.
+  for (const id of projectId ? assignedSkills(projectId) : []) {
+    const head = await readIfExists(path.join(libraryDir(), id, "SKILL.md"));
+    if (head === null || out.some((x) => x.name.toLowerCase() === id.toLowerCase())) continue;
+    const fm = parseFrontMatter(head.slice(0, 3000));
+    out.push({ name: id, description: fm.description || "", when: fm.when || "", path: `(pustaka) ${id}`, source: "library" });
   }
   // Skill bawaan server selalu ditawarkan (bila project tidak menimpanya).
   for (const [name, s] of Object.entries(BUILTIN_SKILLS)) {
     if (!out.some((x) => x.name.toLowerCase() === name.toLowerCase())) {
-      out.push({ name, description: s.description, when: s.when, path: "(bawaan server DevBridge)" });
+      out.push({ name, description: s.description, when: s.when, path: "(bawaan server DevBridge)", source: "builtin" });
     }
   }
   return out;
 }
 
-export async function getSkill(root: string, name: string): Promise<{ name: string; description: string; when: string; path: string; content: string; truncated: boolean }> {
+export async function getSkill(root: string, name: string, projectId?: string): Promise<{ name: string; description: string; when: string; path: string; content: string; truncated: boolean; files?: string[] }> {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name ?? "")) {
     throw new ToolError("INVALID_SKILL", `nama skill tidak valid: ${JSON.stringify(name)}`);
   }
-  const skills = await listSkills(root);
+  const skills = await listSkills(root, projectId);
   const found = skills.find((s) => s.name === name) ?? skills.find((s) => s.name.toLowerCase() === name.toLowerCase());
   if (!found) {
     throw new ToolError("NOT_FOUND", `skill tidak ditemukan: ${name}`, {
@@ -191,14 +210,26 @@ export async function getSkill(root: string, name: string): Promise<{ name: stri
     const builtin = BUILTIN_SKILLS[found.name.toLowerCase()]!;
     return { name: found.name, description: builtin.description, when: builtin.when, path: found.path, content: builtin.content, truncated: false };
   }
-  const raw = await readFile(path.join(root, ...found.path.split("/")), "utf8");
+  const dir = skillDir(root, found);
+  const raw = await readFile(path.join(dir, "SKILL.md"), "utf8");
   const truncated = raw.length > MAX_SKILL_CHARS;
   return {
     name: found.name,
     description: found.description,
     when: found.when,
     path: found.path,
-    content: truncated ? raw.slice(0, MAX_SKILL_CHARS) + "\n[…dipangkas; baca file lengkapnya dengan read_file]" : raw,
+    content: truncated ? raw.slice(0, MAX_SKILL_CHARS) + "\n[…dipangkas; lanjutkan dengan read_skill_file]" : raw,
     truncated,
+    files: await listSkillFiles(dir),
   };
+}
+
+function skillDir(root: string, s: SkillSummary): string {
+  return s.source === "library" ? path.join(libraryDir(), s.name) : path.dirname(path.join(root, ...s.path.split("/")));
+}
+
+export async function readSkillFile(root: string, name: string, file: string, offset: number, projectId?: string) {
+  const found = (await listSkills(root, projectId)).find((s) => s.name === name);
+  if (!found || found.source === "builtin") throw new ToolError("NOT_FOUND", `skill tanpa file pendukung: ${name}`);
+  return readFileInSkill(skillDir(root, found), file, offset);
 }

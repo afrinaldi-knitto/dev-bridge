@@ -119,7 +119,7 @@ export class UpdateManager {
   /** Fingerprint dist yang sedang dimuat/dijalankan worker ini (baseline lokal, bukan commit Git). */
   private appliedDistHash: string | null = null;
 
-  constructor(private opts: UpdateManagerOpts) {
+  constructor(private opts: UpdateManagerOpts & { onFailure?: (detail: string) => void }) {
     this.state = {
       status: "idle",
       message: "Belum ada update yang diterapkan.",
@@ -157,6 +157,12 @@ export class UpdateManager {
 
   private setStatus(status: UpdateRuntimeStatus, message: string) {
     this.state.status = status;
+    if (status === "failed") {
+      const log = this.state.build.steps.find((x) => x.ok === false)?.logTail ?? "";
+      const cause = log.split("\n").find((l) => /error/i.test(l))?.trim();
+      if (cause) message = `${message} Penyebab: ${cause}`;
+      this.opts.onFailure?.(`${message}\n${log.slice(-1500)}`.trim());
+    }
     this.state.message = message;
     this.emit();
   }

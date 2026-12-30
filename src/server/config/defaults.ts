@@ -71,6 +71,7 @@ export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   verify_project: "allow",
   inspect_ui_layout: "allow",
   get_skill: "allow",
+  read_skill_file: "allow",
   review_changes: "allow",
   audit_project: "allow",
   get_handoff: "allow",

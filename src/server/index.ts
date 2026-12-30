@@ -141,6 +141,7 @@ export async function startDevBridge(opts: {
   const updateManager = new UpdateManager({
     root: installRoot,
     bus: ctx.bus,
+    onFailure: (detail) => ctx.analytics.record({ kind: "tool", tool: "update.build_apply", ok: false, error: "UPDATE_FAILED", detail }),
     getGate: () => {
       const reasons: string[] = [];
       const running = host.allRunningJobs();

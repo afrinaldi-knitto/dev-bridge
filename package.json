@@ -10,6 +10,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "skills": "tsx src/server/skillsCli.ts",
     "dev": "tsx watch src/server/cli.ts start --root ./test/fixtures/ts-sample --port 7777 --tunnel off",
     "start": "node bin/devbridge.js start",
     "build": "tsc -p tsconfig.server.json",

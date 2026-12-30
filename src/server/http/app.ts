@@ -1,3 +1,6 @@
+import { addSkillArchive, scanSkills } from "../core/skillImport.js";
+import { addSkill, createSkill, libraryDir, listLibrary, listSkillFiles, readFileInSkill, removeSkill, setTargets } from "../core/skillLibrary.js";
+import { parseFrontMatter } from "../core/projectRules.js";
 import { readFile, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -448,6 +451,41 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     res.set("Content-Type", "application/json; charset=utf-8");
     res.set("Content-Disposition", `attachment; filename="devbridge-analytics-${safeScope}-${q.range}-${stamp}.json"`);
     return res.send(JSON.stringify(report, null, 2) + "\n");
+  }));
+
+  // ---- Pustaka Skill (khusus pemilik) ----
+  app.get("/api/skills", ah(async (_req, res) => {
+    const skills = (await listLibrary()).map((s) => ({ name: s.name, target: s.target, description: parseFrontMatter(s.content).description ?? "" }));
+    res.json({ dir: libraryDir(), skills });
+  }));
+  app.post("/api/skills", ah(async (req, res) => {
+    const { source, name, description, body } = req.body ?? {};
+    if (typeof source === "string" && source.trim()) await addSkill(source.trim());
+    else await createSkill(String(name ?? ""), String(description ?? ""), String(body ?? ""));
+    res.json({ ok: true });
+  }));
+  const skillPath = async (name: unknown) => {
+    const found = (await listLibrary()).find((s) => s.name === String(name));
+    if (!found) throw new ToolError("NOT_FOUND", "skill tidak ditemukan");
+    return path.join(libraryDir(), found.name);
+  };
+  app.get("/api/skills/scan", ah(async (_req, res) => { res.json({ found: await scanSkills() }); }));
+  app.post("/api/skills/upload", express.raw({ type: "application/octet-stream", limit: "20mb" }), ah(async (req, res) => {
+    if (!Buffer.isBuffer(req.body)) throw new ToolError("INVALID_ARGS", "file kosong");
+    res.json({ name: await addSkillArchive(req.body, String(req.query.name ?? "skill.zip")) });
+  }));
+  app.get("/api/skills/:name/files", ah(async (req, res) => { res.json({ files: await listSkillFiles(await skillPath(req.params.name)) }); }));
+  app.get("/api/skills/:name/file", ah(async (req, res) => { res.json(await readFileInSkill(await skillPath(req.params.name), String(req.query.path ?? ""))); }));
+  app.delete("/api/skills/:name", ah(async (req, res) => {
+    await skillPath(req.params.name);
+    await removeSkill(String(req.params.name));
+    res.json({ ok: true });
+  }));
+  app.put("/api/skills/:name", ah(async (req, res) => {
+    const t = req.body?.target;
+    if (t !== "*" && !(Array.isArray(t) && t.every((x) => typeof x === "string"))) throw new ToolError("INVALID_ARGS", "target harus '*' atau daftar id project");
+    await setTargets(String(req.params.name), t);
+    res.json({ ok: true });
   }));
 
   // ---- MCP Eksternal Hub (global ~/.devbridge/mcp.json + project devbridge.config.json; lokal saja) ----

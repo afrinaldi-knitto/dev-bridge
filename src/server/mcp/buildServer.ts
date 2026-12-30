@@ -12,7 +12,7 @@ import { classifyCommandRisk } from "../core/commandRisk.js";
 import { freshEnv } from "../core/commandEnv.js";
 import { GitWorktreeManager } from "../core/gitWorktrees.js";
 import { DependencyGraphAnalyzer } from "../core/dependencyGraph.js";
-import { getSkill, listSkills, loadProjectRules } from "../core/projectRules.js";
+import { getSkill, listSkills, loadProjectRules, readSkillFile } from "../core/projectRules.js";
 import { formatHandoff, readHandoff } from "../core/handoff.js";
 import { runVerifyLevel, type VerifyLevel } from "../core/verify.js";
 import { inspectUiLayout } from "../core/uiInspector.js";
@@ -47,7 +47,7 @@ const BALANCED_CORE_TOOLS = new Set([
   "get_project_info", "list_files", "read_file", "read_files", "search", "find_symbol",
   "str_replace", "write_file", "git_diff",
   "run_command", "run_task", "get_task_output", "verify_project", "get_diagnostics", "inspect_ui_layout",
-  "begin_task", "update_workplan", "resume_task", "end_task", "get_skill",
+  "begin_task", "update_workplan", "resume_task", "end_task", "get_skill", "read_skill_file",
 ]);
 
 function extractResultErrorCode(result: unknown): string | undefined {
@@ -77,6 +77,7 @@ function schemaBytesEstimate(cfg: Record<string, any>): number {
  * atau birokrasi tool berlebihan. Detail tool lanjutan ada di deskripsi tiap tool.
  */
 export const SERVER_INSTRUCTIONS = `DevBridge = tanganmu di mesin lokal untuk project aktif.
+0) SKILL: bila skill di get_project_info cocok dengan tugas, WAJIB get_skill (pendukung: read_skill_file) lalu ikuti.
 1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit. Limit datang tanpa aba-aba: panggil update_workplan SETIAP satu langkah selesai, jangan ditumpuk di akhir. Edit tanpa begin_task otomatis dicatat server sebagai workplan: segera isi update_workplan {goal, next_action}, lalu end_task setelah selesai.
 2) BACA & EDIT PRESISI: gunakan read_files (batch) atau read_file (line_numbers=true) dan find_symbol (navigasi semantik TS/JS) sebelum edit. Gunakan str_replace dengan edits[] untuk multi-edit atomik + expected_version; perhatikan syntaxErrors instan di respons edit.
 3) VERIFIKASI: panggil get_diagnostics atau verify_project quick/full; tanpa bukti lulus = belum selesai.
@@ -448,7 +449,8 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
         ...loadedRules,
         ...(loadedRules.truncated ? { note: "Aturan melebihi 8000 karakter dan terpotong; baca AGENTS.md lengkap dengan read_file." } : {}),
       },
-      skills: await listSkills(ctx.root),
+      skills: await listSkills(ctx.root, ctx.projectId),
+      skillsInstruction: "Bila ada skill yang cocok dengan tugas, WAJIB get_skill(name) sebelum mengerjakan.",
       verify: {
         quick: !!(ctx.config.verify?.quick?.length || ctx.tasks.listTasks().some((t) => t.name === "typecheck")),
         full: !!(ctx.config.verify?.full?.length || ctx.tasks.listTasks().some((t) => ["typecheck", "test", "build"].includes(t.name))),
@@ -509,9 +511,9 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     ];
     const rules = await loadProjectRules(ctx.root);
     if (rules.sources.length) headLines.push(`Rules project (${rules.sources.join(", ")}):\n${rules.text}`);
-    const skills = await listSkills(ctx.root);
+    const skills = await listSkills(ctx.root, ctx.projectId);
     if (skills.length) {
-      headLines.push(`Skills tersedia (ambil isi lengkapnya dengan get_skill bila relevan): ${skills.map((s) => `${s.name} — ${s.description}${s.when ? ` [kapan: ${s.when}]` : ""}`).join("; ")}`);
+      headLines.push(`Skills tersedia (bila cocok dengan tugas, WAJIB get_skill sebelum mengerjakan): ${skills.map((s) => `${s.name} — ${s.description}${s.when ? ` [kapan: ${s.when}]` : ""}`).join("; ")}`);
     }
     const mcpSnaps = ctx.mcpBridge.listSnapshots();
     if (mcpSnaps.length) {
@@ -875,11 +877,18 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
   }));
 
   reg(server, "get_skill", {
-    title: "Muat skill project",
-    description: "Ambil isi lengkap satu skill milik project (.devbridge/skills/<nama>/SKILL.md) — SOP khusus yang dimuat saat dibutuhkan. Katalog skill ada di get_project_context/get_project_info. Gunakan sebelum mulai pekerjaan yang cocok dengan deskripsinya.",
+    title: "Muat skill",
+    description: "Ambil isi lengkap dan daftar file satu skill (project, pustaka terpasang, atau bawaan) — SOP khusus yang dimuat saat dibutuhkan. Katalog skill ada di get_project_context/get_project_info. Gunakan sebelum mulai pekerjaan yang cocok dengan deskripsinya.",
     inputSchema: { name: z.string().min(1).max(64) },
     annotations: { readOnlyHint: true },
-  }, async (a: any) => wrap(ctx, "get_skill", a, a.name, () => getSkill(ctx.root, a.name)));
+  }, async (a: any) => wrap(ctx, "get_skill", a, a.name, () => getSkill(ctx.root, a.name, ctx.projectId)));
+
+  reg(server, "read_skill_file", {
+    title: "Baca file skill",
+    description: "Baca file pendukung skill (references/, scripts/, assets teks) yang tercantum di get_skill. Lanjutkan file panjang dengan next_offset.",
+    inputSchema: { name: z.string().min(1).max(64), file: z.string().min(1).max(300), offset: z.number().int().min(0).optional() },
+    annotations: { readOnlyHint: true },
+  }, async (a: any) => wrap(ctx, "read_skill_file", a, `${a.name}/${a.file}`, () => readSkillFile(ctx.root, a.name, a.file, a.offset ?? 0, ctx.projectId)));
 
   reg(server, "list_projects", {
     title: "Daftar project yang di-assign",
