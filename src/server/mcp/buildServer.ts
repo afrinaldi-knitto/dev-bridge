@@ -77,7 +77,7 @@ function schemaBytesEstimate(cfg: Record<string, any>): number {
  * atau birokrasi tool berlebihan. Detail tool lanjutan ada di deskripsi tiap tool.
  */
 export const SERVER_INSTRUCTIONS = `DevBridge = tanganmu di mesin lokal untuk project aktif.
-1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit. Limit datang tanpa aba-aba: panggil update_workplan SETIAP satu langkah selesai, jangan ditumpuk di akhir.
+1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit. Limit datang tanpa aba-aba: panggil update_workplan SETIAP satu langkah selesai, jangan ditumpuk di akhir. Edit tanpa begin_task otomatis dicatat server sebagai workplan: segera isi update_workplan {goal, next_action}, lalu end_task setelah selesai.
 2) BACA & EDIT PRESISI: gunakan read_files (batch) atau read_file (line_numbers=true) dan find_symbol (navigasi semantik TS/JS) sebelum edit. Gunakan str_replace dengan edits[] untuk multi-edit atomik + expected_version; perhatikan syntaxErrors instan di respons edit.
 3) VERIFIKASI: panggil get_diagnostics atau verify_project quick/full; tanpa bukti lulus = belum selesai.
 4) INTEGRITAS LAPORAN (WAJIB): dilarang membuat self-claim tanpa bukti konkret (no evidence, no claim). Klaim test/build/runtime berhasil harus cocok dengan output aktual, status terminal, dan exit code; bedakan VERIFIED, PARTIALLY VERIFIED, FAILED, NOT TESTED, BLOCKED, UNKNOWN. Jangan mengarang log atau hasil.
@@ -190,6 +190,14 @@ async function wrap(ctx: Ctx, tool: string, argsSummary: Record<string, unknown>
     ctx.agents.recordTool(tool, executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk);
     ctx.workplans.recordTool(tool, executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk, !NO_TIMELINE_TOOLS.has(tool), identity.id);
     if (jobResult && jobId) ctx.workplans.recordCommand(`job:${jobId}`, exitCode, executionStatus ?? "unknown", identity.id);
+    const autoId = ctx.workplans.takeAutoNotice(identity.id);
+    if (autoId && result && typeof result === "object" && !Array.isArray(result)) {
+      ctx.agents.setWorkplan(autoId);
+      return textResult({
+        ...result,
+        workplan_otomatis: { task_id: autoId, lakukan: "Panggil update_workplan {goal, next_action} sekarang agar agent lain paham tugas ini bila chat kena limit; setelah selesai panggil end_task." },
+      });
+    }
     return textResult(result);
   } catch (e) {
     const payload = toErrorPayload(e);
@@ -198,6 +206,12 @@ async function wrap(ctx: Ctx, tool: string, argsSummary: Record<string, unknown>
     ctx.workplans.recordTool(tool, `${d.label} (${String(payload.error ?? "ERR")})`, false, !NO_TIMELINE_TOOLS.has(tool), identity.id);
     return textResult(payload, true);
   }
+}
+
+/** Workplan sasaran saat ada lebih dari satu: task_id, lalu milik agent ini, lalu satu-satunya. */
+function activeFor(ctx: Ctx, taskId?: string) {
+  if (taskId) return ctx.workplans.snapshot().actives.find((w) => w.id === taskId) ?? null;
+  return ctx.workplans.getActive(ctx.agents.current().id) ?? ctx.workplans.getActive();
 }
 
 async function readJsonSafe(file: string): Promise<any | null> {
@@ -282,13 +296,14 @@ async function adhocTool(ctx: Ctx, tool: "run_command" | "run_shell", spec: { cm
       executionStatus, exitCode, jobId, command: text,
       evidenceSummary: `status=${executionStatus}; exitCode=${exitCode ?? "n/a"}${jobId ? `; job=${jobId}` : ""}${outputTail ? `; output=${outputTail}` : ""}`,
     });
-    ctx.workplans.recordTool(tool, executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk, true);
-    ctx.workplans.recordCommand(text, exitCode, executionStatus);
+    const agentId = ctx.agents.current().id;
+    ctx.workplans.recordTool(tool, executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk, true, agentId);
+    ctx.workplans.recordCommand(text, exitCode, executionStatus, agentId);
     return textResult(preExecutionCheckpoint ? { ...result, preExecutionCheckpoint, risk: risk.risk, riskReasons: risk.reasons } : result);
   } catch (e) {
     const payload = toErrorPayload(e);
     ctx.activity.record({ source: "mcp", tool, argsSummary: JSON.stringify(argsSummary).slice(0, 300), ok: false, durationMs: Date.now() - t0, error: String(payload.error ?? "INTERNAL") });
-    ctx.workplans.recordTool(tool, d.label, false, true);
+    ctx.workplans.recordTool(tool, d.label, false, true, ctx.agents.current().id);
     return textResult(payload, true);
   }
 }
@@ -1001,8 +1016,8 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     },
     annotations: { readOnlyHint: false },
   }, async (a: any) => wrap(ctx, "begin_task", a, a.label ?? "tugas", async () => {
-    const existing = ctx.workplans.getActive();
-    if (existing && !a.force_new) {
+    const existing = ctx.workplans.getActive(ctx.agents.current().id) ?? ctx.workplans.getActive();
+    if (existing && !existing.auto && !a.force_new) {
       return {
         conflict: true,
         projectId: ctx.projectId,
@@ -1104,6 +1119,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     description: "Perbarui progres langkah (checklist), keputusan penting, atau next_action pada workplan aktif project ini. Principal agent diturunkan dari autentikasi; argumen agent lama diabaikan. Saat ada langkah yang baru selesai (status=done) atau milestone=true, server otomatis menyimpan milestone checkpoint delta file yang tersentuh agar selalu ada titik pulih hijau terakhir bila sesi terputus/kena limit. Kirim status='paused' bila konteks hampir penuh dan perlu handoff ke sesi chat baru.",
     inputSchema: {
       task_id: z.string().optional(),
+      goal: z.string().max(500).optional(),
       steps: z.array(z.object({
         id: z.string().max(32).optional(),
         title: z.string().max(200).optional(),
@@ -1121,6 +1137,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
   }, async (a: any) => wrap(ctx, "update_workplan", { task_id: a.task_id, status: a.status, stepCount: a.steps?.length ?? 0 }, a.status ?? "update", async () => {
     const upd = await ctx.workplans.update({
       taskId: a.task_id,
+      goal: a.goal,
       steps: a.steps?.map((step: any) => ({ ...step, dependsOn: step.depends_on })),
       decisions: a.decisions,
       nextAction: a.next_action,
@@ -1212,7 +1229,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     annotations: { readOnlyHint: false },
   }, async (a: any) => wrap(ctx, "handoff_workplan", a, a.to_agent, async () => {
     const from = ctx.agents.current();
-    const active = ctx.workplans.getActive();
+    const active = activeFor(ctx, a.task_id);
     const taskId = a.task_id ?? active?.id;
     if (!taskId) throw new ToolError("NOT_FOUND", "Tidak ada workplan aktif untuk di-handoff.");
     const target = String(a.to_agent);
@@ -1262,8 +1279,8 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     },
     annotations: { readOnlyHint: false },
   }, async (a: any) => wrap(ctx, "end_task", a, a.task_id ?? "(terbaru)", async () => {
-    const active = ctx.workplans.getActive();
-    if (!active || (a.task_id && a.task_id !== active.id)) {
+    const active = activeFor(ctx, a.task_id);
+    if (!active) {
       throw new ToolError("NOT_FOUND", "sesi tugas tidak ditemukan (sudah diakhiri atau begin_task belum dipanggil)", { hint: "Panggil begin_task di awal tugas; end_task hanya sekali per sesi." });
     }
     const level = (a.verify_level ?? "full") as VerifyLevel | "none";
@@ -1712,8 +1729,9 @@ Langkah wajib:
         executionStatus, exitCode, jobId, command,
         evidenceSummary: `status=${executionStatus}; exitCode=${exitCode ?? "n/a"}${jobId ? `; job=${jobId}` : ""}${outputTail ? `; output=${outputTail}` : ""}`,
       });
-      ctx.workplans.recordTool("run_task", executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk, true);
-      ctx.workplans.recordCommand(command, exitCode, executionStatus);
+      const agentId = ctx.agents.current().id;
+      ctx.workplans.recordTool("run_task", executionOk ? d.label : `${d.label} (${executionStatus})`, executionOk, true, agentId);
+      ctx.workplans.recordCommand(command, exitCode, executionStatus, agentId);
       return textResult(result);
     } catch (e) {
       const payload = toErrorPayload(e);

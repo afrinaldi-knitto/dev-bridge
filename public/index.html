@@ -1980,7 +1980,8 @@ async function renderWorkplan() {
     };
     const hist = Array.isArray(wp.history) ? wp.history : [];
     const actives = Array.isArray(wp.actives) ? wp.actives : [];
-    const a = wp.active;
+    // Banyak workplan aktif: tampilkan yang terakhir aktif agar tombol handoff selalu ada.
+    const a = wp.active || (selectedAgentId ? null : [...actives].sort((x, y) => String(y.lastActivityAt).localeCompare(String(x.lastActivityAt)))[0]);
     const verifyTxt = a ? (a.lastVerify ? (a.lastVerify.ok ? "verify ok" : "verify gagal") : "verify belum") : "";
     const reasonTxt = a?.freezeReason ? ` · ${esc(a.freezeReason)}` : "";
     const handoffTxt = a?.handoffCount > 0 ? ` · handoff ke-${a.handoffCount}` : "";
@@ -1988,6 +1989,7 @@ async function renderWorkplan() {
     const structSig = JSON.stringify({
       projectName: wp.projectName || "",
       root: wp.root || "",
+      actives: actives.map((x) => [x.id, x.status, x.label]),
       active: a ? {
         id: a.id, status: a.status, label: a.label, goal: a.goal,
         steps: a.steps || [], nextAction: a.nextAction || "",
@@ -2015,16 +2017,16 @@ async function renderWorkplan() {
           return `<div class="wp-hist-item"><div><b>${esc(h.label)}</b></div><div class="faint">${esc(lbl)}${totC ? ` · ${doneC}/${totC} step` : ""} · ${esc(ago(h.endedAt || h.updatedAt))}</div></div>`;
         }).join("")}</div></details>`
       : "";
+    const multiActiveHtml = !selectedAgentId && actives.length > 1
+      ? `<div class="wp-others">${actives.map((w) => {
+          const doneC = (w.steps || []).filter((s) => s.status === "done" || s.status === "skipped").length;
+          const totC = (w.steps || []).length;
+          const [lbl, cls] = statusMap[w.status] || [w.status, ""];
+          const owner = w.assignedAgent || w.lastAgent || "agent";
+          return `<div class="wp-other-row" data-wp-agent="${esc(owner)}"><div style="min-width:0;overflow:hidden"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.label)}</div><div class="faint">${esc(owner)} · ${doneC}/${totC} step</div></div><span class="wp-badge ${esc(cls)}">${esc(lbl)}</span></div>`;
+        }).join("")}</div>`
+      : "";
     if (!a) {
-      const multiActiveHtml = !selectedAgentId && actives.length > 1
-        ? `<div class="wp-others">${actives.map((w) => {
-            const doneC = (w.steps || []).filter((s) => s.status === "done" || s.status === "skipped").length;
-            const totC = (w.steps || []).length;
-            const [lbl, cls] = statusMap[w.status] || [w.status, ""];
-            const owner = w.assignedAgent || w.lastAgent || "agent";
-            return `<div class="wp-other-row" data-wp-agent="${esc(owner)}"><div style="min-width:0;overflow:hidden"><div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(w.label)}</div><div class="faint">${esc(owner)} · ${doneC}/${totC} step</div></div><span class="wp-badge ${esc(cls)}">${esc(lbl)}</span></div>`;
-          }).join("")}</div>`
-        : "";
       stEl.textContent = actives.length > 1 && !selectedAgentId ? `${actives.length} aktif` : "Kosong";
       stEl.className = "wp-badge" + (actives.length > 1 && !selectedAgentId ? " in_progress" : "");
       preserveUiState(body, () => {
@@ -2067,7 +2069,9 @@ async function renderWorkplan() {
     const metaHtml = `<div class="wp-meta">${esc(wpMetaText)}</div>`;
     const touched = a.touchedFiles || [];
     const promptText = [
-      `Lanjutkan tugas yang belum selesai lewat MCP DevBridge. Langsung kerjakan, tidak perlu bertanya ulang.`,
+      a.auto && !a.goal
+        ? `Lanjutkan tugas yang belum selesai lewat MCP DevBridge. Tujuannya belum tercatat: periksa \`git diff\` file tersentuh, dan bila maksudnya tidak jelas, tanyakan ke saya sebelum mengubah apa pun.`
+        : `Lanjutkan tugas yang belum selesai lewat MCP DevBridge. Langsung kerjakan, tidak perlu bertanya ulang.`,
       ``,
       `Project: ${wp.projectName} (${wp.root})`,
       `task_id: ${a.id}`,
@@ -2100,7 +2104,11 @@ async function renderWorkplan() {
         ${decHtml}
         ${metaHtml}
         <div class="btn-row"><button type="button" id="wpCopyHandoffBtn" class="btn sm">Salin Prompt Handoff</button></div>
+        ${multiActiveHtml}
         ${histHtml}`;
+      body.querySelectorAll("[data-wp-agent]").forEach((row) => {
+        row.onclick = () => setSelectedAgent(row.getAttribute("data-wp-agent") || "");
+      });
       const btn = $("#wpCopyHandoffBtn");
       if (btn) btn.onclick = () => copyWithFeedback(btn, promptText, "Salin Prompt Handoff");
     }, { extraPanels: [$(".right-panel")] });

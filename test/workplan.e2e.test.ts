@@ -182,6 +182,24 @@ describe("e2e: workplan & handoff lintas model per-project", () => {
     expect(html).not.toContain("/api/workplan/archive");
   });
 
+  it("edit tanpa begin_task membuat workplan otomatis yang bisa dilengkapi dan ditutup", async () => {
+    const root = await makeProject("db-wp-auto-");
+    const srv = await startServer(root);
+
+    const wrote = await srv.tool("write_file", { path: "catatan.txt", content: "halo\n" });
+    expect(wrote.isError).toBe(false);
+    const taskId = wrote.data.workplan_otomatis.task_id;
+    expect(srv.s.ctx.workplans.getActive()).toMatchObject({ id: taskId, auto: true, touchedFiles: ["catatan.txt"] });
+
+    const upd = await srv.tool("update_workplan", { goal: "Tulis catatan", next_action: "Lengkapi isi" });
+    expect(upd.isError).toBe(false);
+    expect(srv.s.ctx.workplans.getActive()?.label).toBe("Tulis catatan");
+
+    const ended = await srv.tool("end_task", { verify_level: "none" });
+    expect(ended.isError).toBe(false);
+    expect(srv.s.ctx.workplans.getActive()).toBeNull();
+  });
+
   it("agent lain mengambil alih workplan tanpa persetujuan pemilik", async () => {
     const root = await makeProject("db-wp-takeover-");
     const srv = await startServer(root);

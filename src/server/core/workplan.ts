@@ -39,6 +39,8 @@ export interface Workplan {
   root: string;
   label: string;
   goal: string;
+  /** Dibuat server saat agent mengubah file tanpa begin_task. */
+  auto?: boolean;
   status: WorkplanStatus;
   createdAt: string;
   updatedAt: string;
@@ -112,6 +114,7 @@ const MAX_DIAGNOSTICS = 20;
 const MAX_NOTE_CHARS = 300;
 const MAX_SUMMARY_CHARS = 160;
 const MAX_HANDOFF_PACKET_CHARS = 5000;
+const AUTO_STALE_MS = 2 * 60 * 60_000;
 
 export function projectIdOf(root: string): string {
   const norm = path.normalize(root).split(path.sep).join("/");
@@ -545,7 +548,8 @@ export class WorkplanStore {
 
   activeTarget(agentId?: string): { id: string; stepId?: string } | null {
     const wp = agentId ? this.actives.get(agentId) ?? null : this.primaryLocked();
-    if (!wp || (wp.status !== "in_progress" && wp.status !== "paused" && wp.status !== "interrupted")) {
+    // Workplan otomatis baru ada setelah edit pertama: backup-nya akan menghasilkan diff sesi yang tidak utuh.
+    if (!wp || wp.auto || (wp.status !== "in_progress" && wp.status !== "paused" && wp.status !== "interrupted")) {
       return null;
     }
     const step = wp.steps.find((s) => s.status === "in_progress");
@@ -600,6 +604,33 @@ export class WorkplanStore {
     return this.serial(async () => {
       const agentKey = input.agent || "static:shared";
       const ownActive = this.actives.get(agentKey) ?? null;
+      if (ownActive?.auto && !input.forceNew) {
+        // begin_task menyerap workplan otomatis: id dan file tersentuh dipertahankan.
+        const at = new Date().toISOString();
+        const label = clip(input.label || "tugas", 200);
+        const steps = normalizeStepsInput(input.steps);
+        validateStepDependencies(steps);
+        Object.assign(ownActive, {
+          auto: false,
+          label,
+          goal: clip(input.goal || label, 500),
+          status: "in_progress",
+          freezeReason: undefined,
+          steps,
+          decisions: (input.decisions ?? []).map((d) => clip(d, 240)).filter(Boolean).slice(-MAX_DECISIONS),
+          gitHeadAtStart: input.gitHeadAtStart ?? null,
+          changedAtStart: [...(input.changedAtStart ?? [])].slice(0, 200),
+          baselineCheckpointId: input.baselineCheckpointId ?? null,
+          updatedAt: at,
+          lastActivityAt: at,
+        });
+        this.pushTimelineLocked(ownActive, "begin_task", `Mulai: ${label}`, true);
+        this.cancelFlushTimer();
+        await this.writeActiveLocked();
+        this.resetIdleTimer(agentKey);
+        this.emitUpdated(agentKey);
+        return { conflict: false, workplan: structuredClone(ownActive) };
+      }
       if (ownActive && !input.forceNew) {
         return { conflict: true, active: structuredClone(ownActive) };
       }
@@ -613,33 +644,16 @@ export class WorkplanStore {
         this.history = [...this.history.filter((h) => h.id !== ownActive!.id), ownActive].slice(-this.config.maxHistory);
         await this.writeHistoryLocked();
       }
-      const now = new Date().toISOString();
       const label = clip(input.label || "tugas", 200);
+      const blank = this.blankWorkplan(input.agent, label, clip(input.goal || label, 500));
       const wp: Workplan = {
-        id: randomUUID(),
-        projectId: this.projectId,
-        projectName: this.projectName,
-        root: this.root,
-        label,
-        goal: clip(input.goal || label, 500),
-        status: "in_progress",
-        createdAt: now,
-        updatedAt: now,
-        lastActivityAt: now,
-        handoffCount: 0,
-        lastAgent: input.agent ? clip(input.agent, 100) : undefined,
-        createdByAgent: input.agent ? clip(input.agent, 100) : undefined,
-        assignedAgent: input.agent ? clip(input.agent, 100) : undefined,
-        assignmentHistory: input.agent ? [{ at: now, fromAgent: "", toAgent: clip(input.agent, 100), note: "Workplan dibuat" }] : [],
+        ...blank,
         steps: normalizeStepsInput(input.steps),
         decisions: (input.decisions ?? []).map((d) => clip(d, 240)).filter(Boolean).slice(-MAX_DECISIONS),
         gitHeadAtStart: input.gitHeadAtStart ?? null,
         changedAtStart: [...(input.changedAtStart ?? [])].slice(0, 200),
         baselineCheckpointId: input.baselineCheckpointId ?? null,
-        lastGreenMilestoneId: null,
-        touchedFiles: [],
-        lastDiagnostics: [],
-        recentTimeline: [{ at: now, tool: "begin_task", summary: clip(`Mulai: ${label}`, MAX_SUMMARY_CHARS), ok: true }],
+        recentTimeline: [{ at: blank.createdAt, tool: "begin_task", summary: clip(`Mulai: ${label}`, MAX_SUMMARY_CHARS), ok: true }],
       };
       validateStepDependencies(wp.steps);
       this.actives.set(WorkplanStore.keyOf(wp), wp);
@@ -651,8 +665,79 @@ export class WorkplanStore {
     });
   }
 
+  private autoNotices = new Map<string, string>();
+
+  private blankWorkplan(agent: string | undefined, label: string, goal: string): Workplan {
+    const now = new Date().toISOString();
+    const who = agent ? clip(agent, 100) : undefined;
+    return {
+      id: randomUUID(),
+      projectId: this.projectId,
+      projectName: this.projectName,
+      root: this.root,
+      label,
+      goal,
+      status: "in_progress",
+      createdAt: now,
+      updatedAt: now,
+      lastActivityAt: now,
+      handoffCount: 0,
+      lastAgent: who,
+      createdByAgent: who,
+      assignedAgent: who,
+      assignmentHistory: who ? [{ at: now, fromAgent: "", toAgent: who, note: "Workplan dibuat" }] : [],
+      steps: [],
+      decisions: [],
+      gitHeadAtStart: null,
+      changedAtStart: [],
+      baselineCheckpointId: null,
+      lastGreenMilestoneId: null,
+      touchedFiles: [],
+      lastDiagnostics: [],
+      recentTimeline: [],
+    };
+  }
+
+  /** Jaring pengaman handoff: perubahan file tanpa begin_task tetap tercatat sebagai workplan. */
+  private ensureAutoLocked(agentId: string, relPosix: string): Workplan | null {
+    let wp = this.actives.get(agentId) ?? null;
+    if (!this.loaded) return wp;
+    if (wp?.auto && Date.now() - Date.parse(wp.lastActivityAt) > AUTO_STALE_MS) {
+      // Tugas kecil lama yang tidak ditutup jangan tercampur dengan tugas baru.
+      wp.status = "aborted";
+      wp.endedAt = new Date().toISOString();
+      wp.guidance = "Workplan otomatis diarsipkan karena lama menganggur.";
+      this.history = [...this.history, wp].slice(-this.config.maxHistory);
+      this.actives.delete(agentId);
+      void this.serial(() => this.writeHistoryLocked()).catch(() => {});
+      wp = null;
+    }
+    if (!wp) {
+      wp = { ...this.blankWorkplan(agentId, clip(`Otomatis: perubahan ${relPosix}`, 200), ""), auto: true };
+      this.actives.set(agentId, wp);
+      this.autoNotices.set(agentId, wp.id);
+    } else if (wp.auto && wp.status !== "in_progress") {
+      wp.status = "in_progress";
+      wp.freezeReason = undefined;
+    } else {
+      return wp;
+    }
+    wp.lastActivityAt = new Date().toISOString();
+    this.resetIdleTimer(agentId);
+    this.emitUpdated(agentId);
+    return wp;
+  }
+
+  /** task_id workplan otomatis yang baru dibuat untuk agent ini; hanya dilaporkan sekali. */
+  takeAutoNotice(agentId: string): string | null {
+    const id = this.autoNotices.get(agentId) ?? null;
+    this.autoNotices.delete(agentId);
+    return id;
+  }
+
   async update(input: {
     taskId?: string;
+    goal?: string;
     steps?: WorkplanStepInput[];
     decisions?: string[];
     nextAction?: string;
@@ -725,6 +810,10 @@ export class WorkplanStore {
           if (d && !wp.decisions.includes(d)) wp.decisions.push(d);
         }
         if (wp.decisions.length > MAX_DECISIONS) wp.decisions.splice(0, wp.decisions.length - MAX_DECISIONS);
+      }
+      if (input.goal?.trim()) {
+        wp.goal = clip(input.goal, 500);
+        if (wp.auto) wp.label = clip(input.goal, 200);
       }
       if (input.nextAction !== undefined) wp.nextAction = clip(input.nextAction, 300) || undefined;
       if (input.agent) wp.lastAgent = clip(input.agent, 100);
@@ -1020,9 +1109,10 @@ export class WorkplanStore {
     this.scheduleFlush();
   }
 
-  recordFileChanged(relPosix: string, agentId?: string) {
-    const wp = this.targetForRecord(agentId);
-    if (!wp || !relPosix || wp.status !== "in_progress") return;
+  recordFileChanged(relPosix: string, agentId?: string, autoCreate = true) {
+    if (!relPosix) return;
+    const wp = agentId && autoCreate ? this.ensureAutoLocked(agentId, relPosix) : this.targetForRecord(agentId);
+    if (!wp || wp.status !== "in_progress") return;
     if (!wp.touchedFiles.includes(relPosix)) wp.touchedFiles.push(relPosix);
     const activeStep = wp.steps.find((s) => s.status === "in_progress");
     if (activeStep && !activeStep.touchedFiles.includes(relPosix)) {
@@ -1085,6 +1175,10 @@ export class WorkplanStore {
       `Progres: ${c.done}/${c.total} step selesai${c.blocked ? ` (${c.blocked} blocked)` : ""} | Total file tersentuh: ${wp.touchedFiles.length}`,
       `Titik pulih: baseline=${wp.baselineCheckpointId ?? "(tidak ada)"} · milestone hijau=${wp.lastGreenMilestoneId ?? "(belum ada)"} · freeze=${wp.freezeCheckpointId ?? "(tidak ada)"} · HEAD awal=${wp.gitHeadAtStart ?? "-"}`,
     ];
+
+    if (wp.auto && !wp.goal) {
+      lines.push("Workplan otomatis: tujuan belum dicatat. Periksa git diff file tersentuh; bila maksudnya tidak jelas, tanyakan ke user sebelum mengubah apa pun.");
+    }
 
     if (wp.steps.length) {
       lines.push("\n## Langkah");

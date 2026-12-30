@@ -582,7 +582,8 @@ export function createContext(opts: {
       });
     }
     if (e.source !== "agent" && e.source !== "ui") return;
-    workplans.recordFileChanged(e.path, agents.current().id);
+    // Hanya edit agent yang boleh memunculkan workplan otomatis, bukan editor UI.
+    workplans.recordFileChanged(e.path, agents.current().id, e.source === "agent");
     scheduleAutoVerify();
   });
   // Retensi checkpoint/trash + token OAuth kedaluwarsa dibersihkan saat startup (best-effort).
