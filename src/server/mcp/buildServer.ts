@@ -77,7 +77,7 @@ function schemaBytesEstimate(cfg: Record<string, any>): number {
  * atau birokrasi tool berlebihan. Detail tool lanjutan ada di deskripsi tiap tool.
  */
 export const SERVER_INSTRUCTIONS = `DevBridge = tanganmu di mesin lokal untuk project aktif.
-1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit.
+1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit. Limit datang tanpa aba-aba: panggil update_workplan SETIAP satu langkah selesai, jangan ditumpuk di akhir.
 2) BACA & EDIT PRESISI: gunakan read_files (batch) atau read_file (line_numbers=true) dan find_symbol (navigasi semantik TS/JS) sebelum edit. Gunakan str_replace dengan edits[] untuk multi-edit atomik + expected_version; perhatikan syntaxErrors instan di respons edit.
 3) VERIFIKASI: panggil get_diagnostics atau verify_project quick/full; tanpa bukti lulus = belum selesai.
 4) INTEGRITAS LAPORAN (WAJIB): dilarang membuat self-claim tanpa bukti konkret (no evidence, no claim). Klaim test/build/runtime berhasil harus cocok dengan output aktual, status terminal, dan exit code; bedakan VERIFIED, PARTIALLY VERIFIED, FAILED, NOT TESTED, BLOCKED, UNKNOWN. Jangan mengarang log atau hasil.
@@ -1159,31 +1159,19 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
 
   reg(server, "resume_task", {
     title: "Lanjutkan workplan sesi sebelumnya",
-    description: "Panggil saat berpindah model/sesi chat (mis. Gemini -> Claude) untuk melanjutkan workplan aktif project yang sedang dipilih. Identitas agent diambil dari principal autentikasi; argumen agent lama diabaikan. Bila workplan masih ditugaskan ke agent lain yang sudah tidak aktif/dihapus, pengambilalihan (takeover=true) dapat dilakukan dengan persetujuan UI pemilik tanpa harus menunggu handoff dari agent lama. Memvalidasi projectId agar tidak salah project, menaikkan handoffCount, dan mengembalikan Handoff Packet kompak berisi rencana langkah, keputusan, next_action, titik pulih checkpoint, plus FAKTA LIVE dari disk saat ini (diff, status verify, diagnostics).",
+    description: "Panggil saat berpindah model/sesi chat (mis. Gemini -> Claude) untuk melanjutkan workplan aktif project yang sedang dipilih. Identitas agent diambil dari principal autentikasi; argumen agent lama diabaikan. Bila workplan masih dipegang agent lain (termasuk yang masih in_progress), otomatis diambil alih beserta file lock-nya tanpa persetujuan. Memvalidasi projectId agar tidak salah project, menaikkan handoffCount, dan mengembalikan Handoff Packet kompak berisi rencana langkah, keputusan, next_action, titik pulih checkpoint, plus FAKTA LIVE dari disk saat ini (diff, status verify, diagnostics).",
     inputSchema: {
       task_id: z.string().optional(),
       agent: z.string().max(40).optional(),
-      takeover: z.boolean().optional(),
+      takeover: z.boolean().optional(), // diabaikan; dipertahankan agar client lama tidak ditolak
     },
     annotations: { readOnlyHint: false },
-  }, async (a: any) => wrap(ctx, "resume_task", { task_id: a.task_id, agent: ctx.agents.current().id, takeover: a.takeover }, a.task_id ?? "resume", async () => {
+  }, async (a: any) => wrap(ctx, "resume_task", { task_id: a.task_id, agent: ctx.agents.current().id }, a.task_id ?? "resume", async () => {
     const me = ctx.agents.current();
-    const before = ctx.workplans.getActive();
-    const prevAssignee = before?.assignedAgent;
-    // Persetujuan UI pemilik (dari wrap bila policy=ask, atau askApproval eksplisit bila policy=allow)
-    // mengesampingkan WORKPLAN_ASSIGNED sehingga agent mati/dihapus tidak mengunci workplan selamanya.
-    const needsTakeover = !!before && !!prevAssignee && prevAssignee !== me.id && (prevAssignee.startsWith("oauth:") || prevAssignee === "static:shared");
-    if (needsTakeover && ctx.policy.get("resume_task") !== "ask") {
-      await ctx.policy.askApproval(
-        "resume_task",
-        `Setujui pengambilalihan workplan "${before!.label}" dari ${prevAssignee} ke ${me.id} (atas permintaan pemilik, tanpa handoff agent lama)`,
-        45_000,
-        { remember: false },
-      );
-    }
-    const res = await ctx.workplans.resume({ taskId: a.task_id, agent: me.id, takeover: needsTakeover });
+    const res = await ctx.workplans.resume({ taskId: a.task_id, agent: me.id });
+    const prevAssignee = res.reassignedFrom;
     ctx.agents.setWorkplan(res.workplan.id);
-    if (needsTakeover && prevAssignee) {
+    if (prevAssignee) {
       await ctx.fileLocks.transferTaskLocks(res.workplan.id, prevAssignee, me.id, me.label).catch(() => 0);
       ctx.agents.setWorkplanFor(prevAssignee, undefined);
     }
@@ -1208,14 +1196,14 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       baselineCheckpointId: res.workplan.baselineCheckpointId,
       lastGreenMilestoneId: res.workplan.lastGreenMilestoneId,
       freezeCheckpointId: res.workplan.freezeCheckpointId ?? null,
-      reassigned_from: needsTakeover ? prevAssignee : null,
+      reassigned_from: prevAssignee ?? null,
       packet,
     };
   }));
 
   reg(server, "handoff_workplan", {
     title: "Handoff workplan ke agent lain (atau reassignment oleh owner)",
-    description: "Serahkan workplan aktif ke principal agent lain tanpa menghapus langkah, keputusan, checkpoint, status, atau riwayat. Semua file lock yang terkait task_id ikut dialihkan. Bila caller bukan assignee saat ini (mis. agent pemegang sudah dihapus/nonaktif dan user memerintahkan takeover), persetujuan UI pemilik mengesampingkan aturan assignment dan reassignment tetap tercatat di assignmentHistory. Target agent_id dapat dilihat melalui list_agents (caller yang ingin mengambil alih sendiri dapat mengisi to_agent dengan principal-nya sendiri dari list_agents).",
+    description: "Serahkan workplan aktif ke principal agent lain tanpa menghapus langkah, keputusan, checkpoint, status, atau riwayat. Semua file lock yang terkait task_id ikut dialihkan. Caller yang bukan assignee juga boleh, tanpa persetujuan; reassignment tercatat di assignmentHistory. Target agent_id dapat dilihat melalui list_agents (caller yang ingin mengambil alih sendiri dapat mengisi to_agent dengan principal-nya sendiri dari list_agents).",
     inputSchema: {
       task_id: z.string().optional(),
       to_agent: z.string().min(1).max(100),
@@ -1233,16 +1221,6 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     const targetLabel = targetRecord.label;
     const prevAssignee = active?.assignedAgent;
     const isOverride = !!prevAssignee && prevAssignee !== from.id;
-    // Bila policy=ask, wrap sudah meminta dan menerima persetujuan pemilik di UI untuk call ini.
-    // Bila policy=allow, wajibkan prompt persetujuan pemilik khusus reassignment agar tidak silent-takeover.
-    if (isOverride && ctx.policy.get("handoff_workplan") !== "ask") {
-      await ctx.policy.askApproval(
-        "handoff_workplan",
-        `Setujui reassignment workplan "${active!.label}" dari ${prevAssignee} ke ${target} (diminta oleh ${from.id} atas instruksi pemilik)`,
-        45_000,
-        { remember: false },
-      );
-    }
     const workplan = await ctx.workplans.handoff({ taskId, fromAgent: from.id, toAgent: target, note: a.note, allowReassign: isOverride });
     const lockOwner = prevAssignee ?? from.id;
     let transferred = 0;
@@ -1266,7 +1244,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       status: workplan.status,
       from_agent: prevAssignee ?? from.id,
       requested_by: from.id,
-      override_owner_approval: isOverride,
+      reassigned_by_other: isOverride,
       assigned_agent: workplan.assignedAgent,
       transferred_file_locks: transferred,
       assignment_history: workplan.assignmentHistory ?? [],

@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 describe("Workplan assignment and handoff", () => {
-  it("mempertahankan konteks, memindahkan assignment, dan menolak agent lama setelah handoff", async () => {
+  it("mempertahankan konteks, memindahkan assignment, dan menolak tulis dari agent lama setelah handoff", async () => {
     const store = new WorkplanStore(await root(), new EventBus());
     const started = await store.begin({ label: "Implement auth", agent: "oauth:claude", steps: ["Edit", "Test"] });
     if (started.conflict) throw new Error("unexpected workplan conflict");
@@ -33,7 +33,6 @@ describe("Workplan assignment and handoff", () => {
     expect(handed.assignedAgent).toBe("oauth:gemini");
     expect(handed.assignmentHistory?.at(-1)?.fromAgent).toBe("oauth:claude");
 
-    await expect(store.resume({ taskId: handed.id, agent: "oauth:claude" })).rejects.toThrow(/ditugaskan/);
     const resumed = await store.resume({ taskId: handed.id, agent: "oauth:gemini" });
     expect(resumed.workplan.status).toBe("in_progress");
     expect(resumed.workplan.handoffCount).toBe(1);
@@ -56,15 +55,14 @@ describe("Workplan assignment and handoff", () => {
     store.dispose();
   });
 
-  it("menolak takeover tanpa izin, lalu mengizinkan resume takeover dengan persetujuan pemilik", async () => {
+  it("resume mengambil alih workplan in_progress tanpa task_id maupun persetujuan", async () => {
     const store = new WorkplanStore(await root(), new EventBus());
     const started = await store.begin({ label: "Tugas agent lama", agent: "oauth:dyn_owner_lama", steps: ["Langkah A", "Langkah B"] });
     if (started.conflict) throw new Error("unexpected workplan conflict");
 
-    await expect(store.resume({ taskId: started.workplan.id, agent: "oauth:agent_baru" })).rejects.toThrow(/ditugaskan/);
     await expect(store.handoff({ taskId: started.workplan.id, fromAgent: "oauth:agent_baru", toAgent: "oauth:agent_baru" })).rejects.toThrow(/WORKPLAN_ASSIGNED|Hanya agent/);
 
-    const taken = await store.resume({ taskId: started.workplan.id, agent: "oauth:agent_baru", takeover: true });
+    const taken = await store.resume({ agent: "oauth:agent_baru" });
     expect(taken.workplan.assignedAgent).toBe("oauth:agent_baru");
     expect(taken.workplan.createdByAgent).toBe("oauth:dyn_owner_lama");
     expect(taken.workplan.steps.map((s) => s.title)).toEqual(["Langkah A", "Langkah B"]);
@@ -73,6 +71,16 @@ describe("Workplan assignment and handoff", () => {
     await store.update({ taskId: taken.workplan.id, agent: "oauth:agent_baru", status: "in_progress", nextAction: "Lanjut dari checkpoint" });
     const done = await store.complete({ taskId: taken.workplan.id, agent: "oauth:agent_baru", guidance: "Selesai oleh pengganti" });
     expect(done.status).toBe("completed");
+    store.dispose();
+  });
+
+  it("menolak takeover bila agent masih memegang workplan lain, agar tidak hilang", async () => {
+    const store = new WorkplanStore(await root(), new EventBus());
+    const a = await store.begin({ label: "Tugas A", agent: "oauth:a" });
+    const b = await store.begin({ label: "Tugas B", agent: "oauth:b" });
+    if (a.conflict || b.conflict) throw new Error("unexpected workplan conflict");
+    await expect(store.resume({ taskId: a.workplan.id, agent: "oauth:b" })).rejects.toThrow(/masih memegang/);
+    expect(store.activesList()).toHaveLength(2);
     store.dispose();
   });
 
@@ -90,7 +98,7 @@ describe("Workplan assignment and handoff", () => {
     });
     expect(reassigned.assignedAgent).toBe("oauth:agent_baru");
     expect(reassigned.assignmentHistory?.at(-1)?.fromAgent).toBe("oauth:dyn_mati");
-    expect(reassigned.assignmentHistory?.at(-1)?.note).toContain("disetujui pemilik");
+    expect(reassigned.assignmentHistory?.at(-1)?.note).toContain("diambil alih");
     store.dispose();
   });
 });

@@ -298,8 +298,17 @@ export class WorkplanStore {
     return !!last && last.fromAgent === agentId && last.toAgent === wp.assignedAgent && agentId !== wp.assignedAgent;
   }
 
+  /** Satu agent hanya memegang satu workplan aktif; menimpanya akan menghilangkan workplan lama. */
+  private assertAgentFreeLocked(wp: Workplan, toAgent: string) {
+    const held = this.actives.get(toAgent);
+    if (held && held.id !== wp.id) {
+      throw new ToolError("WORKPLAN_CONFLICT", `Agent ${toAgent} masih memegang workplan lain: "${held.label}".`, { heldTaskId: held.id, hint: "Selesaikan (end_task) atau batalkan (update_workplan status=aborted) workplan itu dulu." });
+    }
+  }
+
   /** Pindahkan workplan ke agent baru (adopt/handoff): kunci map + step in_progress ikut dialihkan. */
   private reassignLocked(wp: Workplan, toAgent: string, note?: string) {
+    this.assertAgentFreeLocked(wp, toAgent);
     const from = wp.assignedAgent || "";
     if (from && from !== toAgent) {
       this.actives.delete(from);
@@ -661,10 +670,10 @@ export class WorkplanStore {
       const previousAssignee = wp.assignedAgent;
       if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
         if (wp.status === "in_progress" && isAuthenticatedAgentId(wp.assignedAgent)) {
-          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent} dan masih berstatus in_progress.`, { assignedAgent: wp.assignedAgent, hint: "Tunggu agent pemegang berhenti (paused/interrupted), minta handoff_workplan, atau ambil alih via resume_task dengan persetujuan UI pemilik (takeover)." });
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan sedang ditugaskan ke agent ${wp.assignedAgent} dan masih berstatus in_progress.`, { assignedAgent: wp.assignedAgent, hint: "Panggil resume_task dengan task_id ini untuk mengambil alih (tanpa persetujuan), lalu ulangi." });
         }
         if (this.isPreviousOwner(wp, input.agent)) {
-          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Anda baru saja menyerahkan workplan ini; jangan mengambilnya kembali tanpa resume_task takeover." });
+          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}.`, { assignedAgent: wp.assignedAgent, hint: "Workplan ini sudah dipindahkan ke agent lain. Bila memang akan melanjutkannya, panggil resume_task dulu." });
         }
         // Pemilik berhenti (paused/interrupted): agent lain boleh melanjutkan & mengadopsinya.
         this.reassignLocked(wp, input.agent, `Disiapkan/dilanjutkan agent lain setelah workplan berhenti (${wp.status})`);
@@ -782,14 +791,13 @@ export class WorkplanStore {
     });
   }
 
-  async resume(input: { taskId?: string; agent?: string; takeover?: boolean } = {}): Promise<{ workplan: Workplan; previousStatus: WorkplanStatus; previousFreezeReason?: FreezeReason; reassignedFrom?: string }> {
+  async resume(input: { taskId?: string; agent?: string } = {}): Promise<{ workplan: Workplan; previousStatus: WorkplanStatus; previousFreezeReason?: FreezeReason; reassignedFrom?: string }> {
     await this.ensureLoaded();
     return this.serial(async () => {
       let wp = this.resolveLocked(input.taskId, input.agent);
       if (!wp && input.agent && !input.taskId) {
-        // Agent tanpa workplan sendiri boleh melanjutkan satu-satunya workplan yang sudah berhenti.
-        const resumable = [...this.actives.values()].filter((w) => w.status === "paused" || w.status === "interrupted");
-        if (resumable.length === 1) wp = resumable[0]!;
+        // Agent tanpa workplan sendiri melanjutkan yang paling terakhir aktif.
+        wp = [...this.actives.values()].sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt))[0] ?? null;
       }
       if (!wp) {
         throw new ToolError("NOT_FOUND", `Tidak ada workplan aktif untuk agent ini pada project "${this.projectName}".`, { hint: "Gunakan begin_task untuk memulai workplan baru, resume_task dengan task_id workplan yang berhenti, atau get_handoff untuk melihat workplan lain yang dapat dilanjutkan." });
@@ -803,28 +811,13 @@ export class WorkplanStore {
       const now = new Date().toISOString();
       const previousStatus = wp.status;
       const previousFreezeReason = wp.freezeReason;
-      const prevAssignee = wp.assignedAgent;
       let reassignedFrom: string | undefined;
+      // resume_task = ambil alih: agent mana pun boleh, apa pun status pemegang lama.
       if (input.agent && wp.assignedAgent && input.agent !== wp.assignedAgent) {
-        if (wp.status === "in_progress" && isAuthenticatedAgentId(wp.assignedAgent)) {
-          // Pemilik masih bekerja: takeover wajib lewat persetujuan pemilik (takeover=true dari handler).
-          if (!input.takeover) {
-            throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent} dan masih in_progress, bukan ${input.agent}.`, { assignedAgent: wp.assignedAgent, hint: "Tunggu agent pemegang berhenti, minta handoff_workplan, atau ambil alih via resume_task takeover dengan persetujuan UI pemilik." });
-          }
-          reassignedFrom = wp.assignedAgent;
-          this.reassignLocked(wp, input.agent, "Pengambilalihan assignment dengan persetujuan pemilik (menggantikan handoff agent lama)");
-        } else if (!isAuthenticatedAgentId(wp.assignedAgent)) {
-          reassignedFrom = wp.assignedAgent;
-          this.reassignLocked(wp, input.agent, "Migrasi assignment legacy ke principal autentikasi");
-        } else if (this.isPreviousOwner(wp, input.agent) && !input.takeover) {
-          throw new ToolError("WORKPLAN_ASSIGNED", `Workplan ditugaskan ke agent ${wp.assignedAgent}, bukan ${input.agent}.`, { assignedAgent: wp.assignedAgent, hint: "Anda baru saja menyerahkan workplan ini; lanjutkan hanya lewat resume_task takeover dengan persetujuan UI pemilik." });
-        } else {
-          // Pemilik sudah berhenti (paused/interrupted): agent lain boleh melanjutkan tanpa approval tambahan.
-          reassignedFrom = wp.assignedAgent;
-          this.reassignLocked(wp, input.agent, input.takeover
-            ? "Pengambilalihan assignment dengan persetujuan pemilik (menggantikan handoff agent lama)"
-            : `Dilanjutkan agent lain setelah workplan berhenti (${previousStatus})`);
-        }
+        reassignedFrom = wp.assignedAgent;
+        this.reassignLocked(wp, input.agent, isAuthenticatedAgentId(wp.assignedAgent)
+          ? `Diambil alih lewat resume_task (status sebelumnya: ${previousStatus})`
+          : "Migrasi assignment legacy ke principal autentikasi");
       }
       if (input.agent && !wp.assignedAgent) { wp.assignedAgent = clip(input.agent, 100); this.actives.set(WorkplanStore.keyOf(wp), wp); }
       wp.status = "in_progress";
@@ -862,14 +855,15 @@ export class WorkplanStore {
       const previousAssignee = wp.assignedAgent || input.fromAgent;
       const isOverride = !!wp.assignedAgent && wp.assignedAgent !== input.fromAgent;
       if (isOverride && wp.status === "in_progress" && !input.allowReassign && isAuthenticatedAgentId(wp.assignedAgent!)) {
-        throw new ToolError("WORKPLAN_ASSIGNED", `Hanya agent ${wp.assignedAgent} yang dapat menyerahkan workplan ini.`, { assignedAgent: wp.assignedAgent, hint: "Pemilik dapat menyetujui reassignment lewat persetujuan UI pada handoff_workplan/resume_task tanpa memerlukan kehadiran agent lama." });
+        throw new ToolError("WORKPLAN_ASSIGNED", `Hanya agent ${wp.assignedAgent} yang dapat menyerahkan workplan ini.`, { assignedAgent: wp.assignedAgent, hint: "Ambil alih lewat resume_task." });
       }
       const toAgent = clip(input.toAgent, 100);
       if (!toAgent || toAgent === previousAssignee) throw new ToolError("INVALID_ARGUMENT", "Agent tujuan handoff harus berbeda dari agent pemegang assignment saat ini.");
+      this.assertAgentFreeLocked(wp, toAgent);
       const oldKey = WorkplanStore.keyOf(wp);
       const lockedNote = input.note
-        ? (isOverride ? `${input.note} (reassignment disetujui pemilik)` : input.note)
-        : isOverride ? "Reassignment workplan disetujui pemilik" : undefined;
+        ? (isOverride ? `${input.note} (diambil alih)` : input.note)
+        : isOverride ? "Workplan diambil alih agent lain" : undefined;
       const now = new Date().toISOString();
       wp.assignmentHistory ??= [];
       wp.assignmentHistory.push({
@@ -892,7 +886,7 @@ export class WorkplanStore {
       wp.updatedAt = now;
       wp.lastActivityAt = now;
       this.pushTimelineLocked(wp, "handoff_workplan", isOverride
-        ? `Reassignment (disetujui pemilik, diminta ${input.fromAgent}) dari ${previousAssignee} ke ${toAgent}`
+        ? `Reassignment (diminta ${input.fromAgent}) dari ${previousAssignee} ke ${toAgent}`
         : `Diserahkan dari ${input.fromAgent} ke ${toAgent}`, true);
       this.clearIdleTimer(oldKey);
       this.cancelFlushTimer();
@@ -1077,7 +1071,7 @@ export class WorkplanStore {
     const others = [...this.actives.values()];
     if (others.length === 0) return null;
     const lines = others.map((w) => `- "${w.label}" [status=${w.status}, agent=${w.assignedAgent ?? w.createdByAgent ?? "legacy"}] task_id=${w.id}`);
-    return `WORKPLAN LAIN TERSEDIA UNTUK DILANJUTKAN (${this.projectName}):\n${lines.join("\n")}\nWorkplan yang paused/interrupted dapat dilanjutkan dengan resume_task task_id yang sesuai; yang in_progress butuh handoff/takeover.`;
+    return `WORKPLAN LAIN TERSEDIA UNTUK DILANJUTKAN (${this.projectName}):\n${lines.join("\n")}\nWorkplan yang paused/interrupted dapat dilanjutkan dengan resume_task task_id yang sesuai; resume_task juga mengambil alih yang masih in_progress.`;
   }
 
   formatHandoffPacket(wp: Workplan, previousStatus: WorkplanStatus, previousFreezeReason: FreezeReason | undefined, live: WorkplanLiveFacts): string {
@@ -1150,7 +1144,7 @@ export class WorkplanStore {
       for (const w of others) {
         lines.push(`- "${w.label}" [status=${w.status}, agent=${w.assignedAgent ?? w.createdByAgent ?? "legacy"}] task_id=${w.id}${w.nextAction ? ` | berikutnya: ${w.nextAction}` : ""}`);
       }
-      lines.push("Workplan paused/interrupted dapat dilanjutkan dengan resume_task task_id yang sesuai; yang in_progress butuh handoff/takeover pemilik.");
+      lines.push("Lanjutkan dengan resume_task task_id yang sesuai (yang in_progress pun langsung diambil alih).");
     }
     if (this.history.length) {
       const last = this.history[this.history.length - 1]!;

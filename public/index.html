@@ -2065,11 +2065,28 @@ async function renderWorkplan() {
       ? `<details data-ui-key="wp-decisions" style="margin-top:2px"><summary>Keputusan (${decs.length})</summary><ul style="margin:4px 0 0;padding-left:16px;color:#C9D1D9;font-size:10px;line-height:1.5">${decs.map((d) => `<li>${esc(d)}</li>`).join("")}</ul></details>`
       : "";
     const metaHtml = `<div class="wp-meta">${esc(wpMetaText)}</div>`;
+    const touched = a.touchedFiles || [];
     const promptText = [
-      `Lanjutkan workplan DevBridge untuk project "${wp.projectName}" (task_id: ${a.id}).`,
-      `Panggil tool \`resume_task\` terlebih dulu untuk membaca progres langkah, keputusan sebelumnya, diff terkini, dan checkpoint terakhir.`,
-      `Verifikasi kondisi langkah yang sedang berjalan lalu lanjutkan hingga selesai dan tutup dengan \`end_task\`.`,
-    ].join("\n");
+      `Lanjutkan tugas yang belum selesai lewat MCP DevBridge. Langsung kerjakan, tidak perlu bertanya ulang.`,
+      ``,
+      `Project: ${wp.projectName} (${wp.root})`,
+      `task_id: ${a.id}`,
+      `Tugas: ${a.label}`,
+      goalHtml ? `Tujuan: ${a.goal}` : null,
+      steps.length ? `\nLangkah (${done}/${steps.length} selesai):` : null,
+      ...steps.map((s) => `${glyph(s.status)} ${s.id} [${s.status}] ${s.title}${s.note ? ` — ${s.note}` : ""}`),
+      decs.length ? `\nKeputusan yang sudah diambil:` : null,
+      ...decs.map((d) => `- ${d}`),
+      a.nextAction ? `\nAksi berikutnya: ${a.nextAction}` : null,
+      touched.length ? `File tersentuh: ${touched.slice(0, 20).join(", ")}${touched.length > 20 ? " …" : ""}` : null,
+      ``,
+      `Cara melanjutkan:`,
+      `1. Panggil \`resume_task\` dengan task_id di atas. Workplan otomatis diambil alih, tanpa persetujuan. Bila project aktif berbeda, pilih dulu dengan \`use_project\`. Bila tool tidak terlihat, pakai \`discover_tools\` lalu \`invoke_tool\`.`,
+      `2. Data dari \`resume_task\` lebih baru daripada ringkasan ini. Cek file di disk untuk langkah in_progress karena mungkin baru setengah dikerjakan.`,
+      `3. Setiap satu langkah selesai, langsung \`update_workplan\` (status, keputusan, next_action).`,
+      `4. Setelah semua selesai, tutup dengan \`end_task\` dan laporkan hasil verifikasi apa adanya.`,
+      `Bila DevBridge tidak terhubung, beri tahu saya; jangan menebak isi project.`,
+    ].filter((line) => line !== null).join("\n");
     preserveUiState(body, () => {
       body.className = "small";
       body.style.display = "flex";

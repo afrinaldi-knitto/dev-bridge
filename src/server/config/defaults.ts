@@ -23,7 +23,7 @@ export const DEFAULT_POLICY: Record<string, "allow" | "ask" | "deny"> = {
   acquire_file_lock: "ask",
   release_file_lock: "ask",
   resolve_file_lock_conflict: "ask",
-  handoff_workplan: "ask",
+  handoff_workplan: "allow",
   list_mcp_servers: "allow",
   discover_tools: "allow",
   describe_tool: "allow",

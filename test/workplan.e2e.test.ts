@@ -182,11 +182,10 @@ describe("e2e: workplan & handoff lintas model per-project", () => {
     expect(html).not.toContain("/api/workplan/archive");
   });
 
-  it("persetujuan owner mengesampingkan WORKPLAN_ASSIGNED untuk agent lama yang sudah tidak aktif", async () => {
+  it("agent lain mengambil alih workplan tanpa persetujuan pemilik", async () => {
     const root = await makeProject("db-wp-takeover-");
     const srv = await startServer(root);
     srv.s.ctx.policy.setTrusted("resume_task", "allow");
-    srv.s.ctx.policy.setTrusted("handoff_workplan", "allow");
     srv.s.ctx.policy.setTrusted("acquire_file_lock", "allow");
 
     const toolAs = async (token: string, name: string, args: Record<string, unknown> = {}) => {
@@ -207,18 +206,6 @@ describe("e2e: workplan & handoff lintas model per-project", () => {
       const access = srv.s.ctx.oauth.clientCredentials({ clientId: client.client_id, clientSecret: client.client_secret }).access_token;
       return { id: `oauth:${client.client_id}`, access };
     };
-    const approveNext = async (tool: string, decision = true) => {
-      for (let i = 0; i < 100; i++) {
-        const pending = srv.s.ctx.policy.listPending().find((p) => p.tool === tool);
-        if (pending) {
-          srv.s.ctx.policy.decide(pending.id, decision);
-          return;
-        }
-        await new Promise((r) => setTimeout(r, 10));
-      }
-      throw new Error(`Approval ${tool} tidak pernah muncul`);
-    };
-
     // 1. Agent lama membuat workplan + file lock, lalu "menghilang" (tidak pernah handoff).
     const began = await srv.tool("begin_task", { label: "Workplan agent hilang", steps: ["Selesaikan implementasi"], checkpoint: false });
     expect(began.isError).toBe(false);
@@ -229,34 +216,24 @@ describe("e2e: workplan & handoff lintas model per-project", () => {
     const agentB = makeOauthAgent("pengganti-b");
     await toolAs(agentB.access, "list_agents");
 
-    // 2. Tanpa persetujuan pemilik (ditolak di dialog UI), takeover ditolak dan assignment tidak berubah.
-    const deniedPromise = toolAs(agentB.access, "resume_task", { task_id: taskId, takeover: true });
-    await approveNext("resume_task", false);
-    const denied = await deniedPromise;
-    expect(denied.isError).toBe(true);
-    expect(srv.s.ctx.workplans.getActive()?.assignedAgent).toBe("static:shared");
-
-    // 3. Dengan persetujuan pemilik, resume_task takeover memindahkan assignment + file lock.
-    const takePromise = toolAs(agentB.access, "resume_task", { task_id: taskId, takeover: true });
-    await approveNext("resume_task", true);
-    const taken = await takePromise;
+    // 2. resume_task langsung memindahkan assignment + file lock.
+    const taken = await toolAs(agentB.access, "resume_task", { task_id: taskId });
     expect(taken.isError).toBe(false);
     expect(taken.data.reassigned_from).toBe("static:shared");
     expect(srv.s.ctx.workplans.getActive()?.assignedAgent).toBe(agentB.id);
     expect(srv.s.ctx.fileLocks.list().find((l) => l.taskId === taskId)?.agentId).toBe(agentB.id);
 
-    // 4. Agent B juga tidak bisa dioperasikan; agent C meminta handoff_workplan ke dirinya sendiri.
+    // 3. Agent C mengambil alih lewat handoff_workplan ke dirinya sendiri.
     const agentC = makeOauthAgent("pengganti-c");
     await toolAs(agentC.access, "list_agents");
-    const reassignPromise = toolAs(agentC.access, "handoff_workplan", { task_id: taskId, to_agent: agentC.id, note: "User memerintahkan saya menyelesaikan workplan ini" });
-    await approveNext("handoff_workplan", true);
-    const reassigned = await reassignPromise;
+    const reassigned = await toolAs(agentC.access, "handoff_workplan", { task_id: taskId, to_agent: agentC.id, note: "User memerintahkan saya menyelesaikan workplan ini" });
     expect(reassigned.isError).toBe(false);
     expect(reassigned.data.assigned_agent).toBe(agentC.id);
     expect(reassigned.data.from_agent).toBe(agentB.id);
-    expect(reassigned.data.override_owner_approval).toBe(true);
+    expect(reassigned.data.reassigned_by_other).toBe(true);
+    expect(srv.s.ctx.policy.listPending()).toHaveLength(0);
 
-    // 5. Agent C dapat memperbarui dan menyelesaikan workplan tanpa WORKPLAN_ASSIGNED.
+    // 4. Agent C dapat memperbarui dan menyelesaikan workplan tanpa WORKPLAN_ASSIGNED.
     const upd = await toolAs(agentC.access, "update_workplan", { task_id: taskId, next_action: "Finalisasi" });
     expect(upd.isError).toBe(false);
     const ended = await toolAs(agentC.access, "end_task", { task_id: taskId, verify_level: "none" });
