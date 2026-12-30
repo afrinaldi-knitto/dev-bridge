@@ -189,7 +189,7 @@ Panel UI:
 - **Tengah** — Diff viewer & Editor file.
 - **Kanan** — Koneksi, Persetujuan (approval agent + OAuth), Workplan (read-only), Mode Eksekusi, MCP Eksternal, Update Lokal, Agents & Akses (multi-project + isolasi ruang kerja), Aktivitas, Checkpoint.
 - **Bawah** — Terminal (output task) & Tasks (daftar task vertikal dengan status, durasi, exit, aksi).
-- **Halaman Analytics (`Workbench | Analytics` di header, shortcut `Alt+2` / `#analytics`)** — **read-only** penuh untuk memantau semua metrik AI: Ringkasan KPI & tren, Performa Agent/Model, Penggunaan Tool & Estimasi Konteks MCP, Workplan & Handoff, Kualitas & Verifikasi, serta Keamanan & Approval. Mendukung filter cakupan (`Project ini` / `Semua Project`), rentang waktu, filter agent, tombol **Refresh**, serta **Ekspor JSON / CSV** (terproteksi `localOnly` + launch key).
+- **Halaman Analytics (`Workbench | Analytics` di header, shortcut `Alt+2` / `#analytics`)** — **read-only** penuh untuk memantau semua metrik AI: Ringkasan KPI & tren, Performa Agent (per koneksi, bukan model), Penggunaan Tool & Estimasi Konteks MCP, Workplan & Handoff, Kualitas & Verifikasi, serta Keamanan & Approval. Mendukung filter cakupan (`Project ini` / `Semua Project`), rentang waktu, filter agent, tombol **Refresh**, serta **Ekspor JSON / CSV** (terproteksi `localOnly` + launch key).
 
 Mengganti project root atau mode tunnel: tombol **Hubungkan** → ubah → **Terapkan & mulai ulang**. DevBridge akan restart di port yang sama dengan kunci UI baru; tab dialihkan otomatis.
 

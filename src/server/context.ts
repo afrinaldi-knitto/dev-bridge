@@ -540,6 +540,13 @@ export function createContext(opts: {
       }
       return;
     }
+    if (e.type === "task.done") {
+      // Exit code akhir, termasuk job panjang yang tidak pernah di-poll.
+      if (!e.projectId || e.projectId === projectId) {
+        analytics.record({ kind: "job", jobId: e.jobId, exitCode: e.exitCode ?? null, ok: e.exitCode === 0 });
+      }
+      return;
+    }
     if (e.type === "killswitch") {
       if (!opts.shared?.host || opts.shared.host.uiProjectId === projectId) {
         analytics.record({ kind: "killswitch", tool: "killswitch", killSwitchOn: e.on, ok: true });

@@ -598,7 +598,7 @@
   </div>
   <div class="an-tabs" role="tablist" aria-label="Menu AI Analytics">
     <button type="button" class="tab active" data-an-tab="overview" role="tab" aria-selected="true">Ringkasan</button>
-    <button type="button" class="tab" data-an-tab="agents" role="tab" aria-selected="false">Agent / Model</button>
+    <button type="button" class="tab" data-an-tab="agents" role="tab" aria-selected="false">Agent</button>
     <button type="button" class="tab" data-an-tab="tools" role="tab" aria-selected="false">Tool &amp; Konteks</button>
     <button type="button" class="tab" data-an-tab="workplans" role="tab" aria-selected="false">Workplan &amp; Handoff</button>
     <button type="button" class="tab" data-an-tab="quality" role="tab" aria-selected="false">Kualitas &amp; Verify</button>
@@ -3306,6 +3306,37 @@ function renderTimelineSvg(points) {
     ${bars}
   </svg>`;
 }
+const anPct = (v) => (v == null ? "–" : v + "%");
+const anRateCls = (v, good = 90, fair = 70) => (v == null ? "" : v >= good ? "ok" : v >= fair ? "warn" : "bad");
+function renderCoverage(c) {
+  const at = (ts) => (ts ? new Date(ts).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" }) : "–");
+  const cut = c.truncatedProjects.length;
+  return `<div class="an-disclaimer" id="anCoverage">
+    <span><b>Cakupan data:</b> ${fmtNum(c.eventCount)} event · ${at(c.firstEventAt)} s.d. ${at(c.lastEventAt)} · ${cut ? `<span class="an-pill warn">terpotong: ${esc(c.truncatedProjects.join(", "))}</span> data lama tidak ikut dihitung` : "tidak terdeteksi terpotong"}</span>
+    <span>${c.unknownOutcome ? `${fmtNum(c.unknownOutcome)} hasil proses belum diketahui (tidak masuk Success Rate) · ` : ""}${c.timelinePoints > 30 ? `grafik: 30 dari ${fmtNum(c.timelinePoints)} titik · ` : ""}checkpoint, lock, diagnostics, dan antrean persetujuan tidak mengikuti filter waktu</span>
+  </div>`;
+}
+function renderPrevious(o, range) {
+  if (range === "session" || range === "all") return "";
+  const p = o.previous;
+  const title = `<div class="an-panel-title"><span>Dibanding Periode Sebelumnya</span>${p?.truncated ? '<span class="an-pill warn">data lama terpotong, perbandingan tidak lengkap</span>' : ""}</div>`;
+  if (!p) return `<div class="an-panel">${title}<div class="empty">Belum ada data pada periode sebelumnya.</div></div>`;
+  // better: 1 = naik itu baik, -1 = turun itu baik, 0 = netral.
+  const row = (label, before, now, better, unit = "") => {
+    const d = before == null || now == null ? null : Math.round((now - before) * 10) / 10;
+    const cls = !d || !better ? "" : d * better > 0 ? "ok" : "bad";
+    const show = (v) => (v == null ? "–" : fmtNum(v) + unit);
+    return `<tr><td>${label}</td><td class="num">${show(before)}</td><td class="num">${show(now)}</td><td class="num"><span class="an-pill ${cls}">${d == null ? "–" : (d > 0 ? "+" : "") + fmtNum(d) + (unit === "%" ? " poin" : unit)}</span></td></tr>`;
+  };
+  return `<div class="an-panel">${title}<div class="an-table-wrap"><table class="an-table"><thead><tr><th>Metrik</th><th class="num">Sebelumnya</th><th class="num">Sekarang</th><th class="num">Selisih</th></tr></thead><tbody>
+    ${row("Tool call", p.totalCalls, o.totalCalls, 0)}
+    ${row("Gagal", p.errorCalls, o.errorCalls, -1)}
+    ${row("Success Rate", p.successRate, o.successRate, 1, "%")}
+    ${row("Verifikasi pass", p.verifyPassRate, o.verifyPassRate, 1, "%")}
+    ${row("Durasi rata-rata", p.totalCalls ? p.avgDurationMs : null, o.totalCalls ? o.avgDurationMs : null, -1, " ms")}
+    ${row("Est. token", p.estContextTokens, o.estContextTokens, 0)}
+  </tbody></table></div></div>`;
+}
 function renderAnalyticsContent() {
   const root = $("#anContent");
   if (!root) return;
@@ -3318,24 +3349,25 @@ function renderAnalyticsContent() {
   const metaBar = `<div class="an-disclaimer">
     <span>${esc(r.meta.disclaimer)}</span>
     <span class="mono">Cakupan: ${r.meta.scope === "all" ? `Semua (${r.meta.projectCount} project)` : esc(r.meta.projects[0]?.name || "-")} · Diperbarui ${esc(ago(r.meta.generatedAt))}</span>
-  </div>`;
+  </div>` + renderCoverage(r.meta.coverage);
 
   let bodyHtml = "";
   if (analyticsTab === "overview") {
-    const rateCls = o.successRate >= 90 ? "ok" : o.successRate >= 70 ? "warn" : "bad";
+    const rateCls = anRateCls(o.successRate);
     const verCls = o.verifyTotal === 0 ? "" : o.verifyPassRate >= 85 ? "ok" : o.verifyPassRate >= 60 ? "warn" : "bad";
     bodyHtml = `
       <div class="an-kpis">
         <div class="an-kpi"><div class="an-kpi-lbl">Total Tool Call AI</div><div class="an-kpi-val acc">${fmtNum(o.totalCalls)}</div><div class="an-kpi-sub">sukses ${fmtNum(o.successCalls)} · error ${fmtNum(o.errorCalls)}</div></div>
-        <div class="an-kpi"><div class="an-kpi-lbl">Success Rate</div><div class="an-kpi-val ${rateCls}">${o.successRate}%</div><div class="an-kpi-sub">rata-rata ${fmtNum(o.avgDurationMs)}ms · p95 ${fmtNum(o.p95DurationMs)}ms</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Success Rate</div><div class="an-kpi-val ${rateCls}">${anPct(o.successRate)}</div><div class="an-kpi-sub">${o.totalCalls ? `rata-rata ${fmtNum(o.avgDurationMs)}ms · p95 ${fmtNum(o.p95DurationMs)}ms` : "belum ada panggilan"}</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Est. Konteks MCP</div><div class="an-kpi-val">${fmtNum(o.estContextTokens)}</div><div class="an-kpi-sub">in ${fmtBytes(o.totalInputBytes)} · out ${fmtBytes(o.totalOutputBytes)}</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Agent Terpantau</div><div class="an-kpi-val">${fmtNum(o.activeAgents)} / ${fmtNum(o.totalAgentsSeen)}</div><div class="an-kpi-sub">aktif (5 mnt) / total profil</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Workplan</div><div class="an-kpi-val">${fmtNum(o.workplansCompleted)} selesai</div><div class="an-kpi-sub">aktif ${o.workplansActive} · terhenti ${o.workplansInterrupted}</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Verifikasi Pass</div><div class="an-kpi-val ${verCls}">${o.verifyTotal ? o.verifyPassRate + "%" : "–"}</div><div class="an-kpi-sub">${fmtNum(o.verifyTotal)} kali dijalankan</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Persetujuan</div><div class="an-kpi-val ${o.approvalsPending ? "warn" : ""}">${fmtNum(o.approvalsPending)} pending</div><div class="an-kpi-sub">✓ ${o.approvalsApproved} · ✗ ${o.approvalsDenied} · ⏱ ${o.approvalsTimeout}</div></div>
       </div>
+      ${renderPrevious(o, r.meta.range)}
       <div class="an-panel">
-        <div class="an-panel-title"><span>Tren Aktivitas Tool AI (Biru: sukses · Merah: error)</span><span class="faint mono">${o.timeline.length} titik</span></div>
+        <div class="an-panel-title"><span>Tren Aktivitas Tool AI (Biru: tanpa kegagalan tercatat · Merah: gagal)</span><span class="faint mono">${o.timeline.length} titik</span></div>
         ${renderTimelineSvg(o.timeline)}
       </div>
       <div class="an-grid">
@@ -3343,7 +3375,7 @@ function renderAnalyticsContent() {
           <div class="an-panel-title"><span>Top Agent Paling Aktif</span><span class="faint">${r.agents.length} agent</span></div>
           ${r.agents.length ? r.agents.slice(0, 5).map((a) => {
             const pct = o.totalCalls ? Math.round((a.calls / o.totalCalls) * 100) : 0;
-            return `<div><div style="display:flex;justify-content:space-between;font-size:11px"><b>${esc(a.alias)}</b><span class="mono">${fmtNum(a.calls)} call · ${a.successRate}% · ~${fmtNum(a.estContextTokens)} tok</span></div><div class="an-bar-track"><div class="an-bar-fill" style="width:${pct}%"></div></div></div>`;
+            return `<div><div style="display:flex;justify-content:space-between;font-size:11px"><b>${esc(a.alias)}</b><span class="mono">${fmtNum(a.calls)} call · ${anPct(a.successRate)} · ~${fmtNum(a.estContextTokens)} tok</span></div><div class="an-bar-track"><div class="an-bar-fill" style="width:${pct}%"></div></div></div>`;
           }).join("") : '<div class="empty">Belum ada aktivitas agent.</div>'}
         </div>
         <div class="an-panel">
@@ -3358,7 +3390,7 @@ function renderAnalyticsContent() {
   } else if (analyticsTab === "agents") {
     bodyHtml = `
       <div class="an-panel">
-        <div class="an-panel-title"><span>Perbandingan Performa Agent / Model</span><span class="faint">${r.agents.length} agent</span></div>
+        <div class="an-panel-title"><span>Perbandingan Performa Agent (per koneksi, bukan model)</span><span class="faint">${r.agents.length} agent</span></div>
         <div class="an-table-wrap">
           ${r.agents.length ? `<table class="an-table">
             <thead><tr><th>Agent</th><th>Kredensial</th><th class="num">Calls</th><th class="num">Success</th><th class="num">Avg ms</th><th class="num">Payload (In/Out)</th><th class="num">Est. Token</th><th class="num">File</th><th class="num">Workplan</th><th class="num">Handoff</th><th class="num">Appr (✓/✗/⏱)</th><th>Project</th></tr></thead>
@@ -3366,8 +3398,8 @@ function renderAnalyticsContent() {
               <td><b>${esc(a.alias)}</b>${a.revoked ? ' <span class="an-pill bad">dicabut</span>' : ""}<div class="faint mono" style="font-size:9px">${esc(a.agentId)}</div></td>
               <td><span class="an-pill">${esc(a.credentialType)}</span></td>
               <td class="num">${fmtNum(a.calls)}${a.errors ? ` <span style="color:var(--bad-t)">(${a.errors} err)</span>` : ""}</td>
-              <td class="num"><span class="an-pill ${a.successRate >= 90 ? "ok" : a.successRate >= 70 ? "warn" : "bad"}">${a.successRate}%</span></td>
-              <td class="num">${fmtNum(a.avgDurationMs)}</td>
+              <td class="num"><span class="an-pill ${anRateCls(a.successRate)}">${anPct(a.successRate)}</span></td>
+              <td class="num">${a.calls ? fmtNum(a.avgDurationMs) : "–"}</td>
               <td class="num">${fmtBytes(a.inputBytes)} / ${fmtBytes(a.outputBytes)}</td>
               <td class="num">~${fmtNum(a.estContextTokens)}</td>
               <td class="num">${fmtNum(a.filesTouched)}</td>
@@ -3393,15 +3425,17 @@ function renderAnalyticsContent() {
         <div class="an-panel-title"><span>Rincian Penggunaan Tool &amp; Payload</span><span class="faint">${r.tools.byTool.length} tool</span></div>
         <div class="an-table-wrap">
           ${r.tools.byTool.length ? `<table class="an-table">
-            <thead><tr><th>Tool</th><th>Sumber</th><th class="num">Calls</th><th class="num">Error %</th><th class="num">Avg / Max ms</th><th class="num">In Bytes</th><th class="num">Out Bytes (Max)</th><th class="num">Est. Token</th></tr></thead>
+            <thead><tr><th>Tool</th><th>Sumber</th><th class="num">Calls</th><th class="num">Error %</th><th class="num">Avg / Max ms</th><th class="num">In Bytes</th><th class="num">Out Bytes (Max)</th><th class="num">Out / Call</th><th class="num" title="Perkiraan: tool yang sama dipanggil lagi oleh agent yang sama tepat setelah gagal. Argumen tidak dibandingkan.">Diulang stlh gagal (perkiraan)</th><th class="num">Est. Token</th></tr></thead>
             <tbody>${r.tools.byTool.map((t) => `<tr>
               <td><span class="mono">${esc(t.tool)}</span><div class="an-bar-track"><div class="an-bar-fill" style="width:${Math.round((t.calls / maxCalls) * 100)}%"></div></div></td>
               <td>${t.isExternal ? `<span class="an-pill acc">ext:${esc(t.serverName || "")}</span>` : '<span class="an-pill">internal</span>'}</td>
               <td class="num">${fmtNum(t.calls)}</td>
-              <td class="num">${t.errors ? `<span class="an-pill bad">${t.errorRate}% (${t.errors})</span>` : '<span class="an-pill ok">0%</span>'}</td>
+              <td class="num"><span class="an-pill ${t.errors ? "bad" : t.errorRate == null ? "" : "ok"}">${anPct(t.errorRate)}${t.errors ? ` (${t.errors})` : ""}</span></td>
               <td class="num">${fmtNum(t.avgDurationMs)} / ${fmtNum(t.maxDurationMs)}</td>
               <td class="num">${fmtBytes(t.inputBytes)}</td>
               <td class="num">${fmtBytes(t.outputBytes)} <span class="faint">(${fmtBytes(t.maxOutputBytes)})</span></td>
+              <td class="num">${fmtBytes(t.avgOutputBytes)}</td>
+              <td class="num">${t.retriesAfterError ? `<span class="an-pill warn">${fmtNum(t.retriesAfterError)}</span>` : "0"}</td>
               <td class="num">~${fmtNum(t.estContextTokens)}</td>
             </tr>`).join("")}</tbody>
           </table>` : '<div class="empty">Belum ada pemanggilan tool.</div>'}
@@ -3416,7 +3450,7 @@ function renderAnalyticsContent() {
     bodyHtml = `
       <div class="an-kpis">
         <div class="an-kpi"><div class="an-kpi-lbl">Workplan Aktif</div><div class="an-kpi-val acc">${fmtNum(ws.activeCount)}</div><div class="an-kpi-sub">dijeda ${ws.pausedCount} · terhenti ${ws.interruptedCount}</div></div>
-        <div class="an-kpi"><div class="an-kpi-lbl">Selesai / Completion</div><div class="an-kpi-val ok">${ws.completionRate}%</div><div class="an-kpi-sub">selesai ${ws.completedCount} · batal ${ws.abortedCount}</div></div>
+        <div class="an-kpi"><div class="an-kpi-lbl">Selesai / Completion</div><div class="an-kpi-val ${ws.completionRate == null ? "" : "ok"}">${anPct(ws.completionRate)}</div><div class="an-kpi-sub">selesai ${ws.completedCount} · batal ${ws.abortedCount} · terhenti ${ws.interruptedCount} · dijeda ${ws.pausedCount}</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Total Handoff</div><div class="an-kpi-val">${fmtNum(ws.totalHandoffs)}</div><div class="an-kpi-sub">rata-rata ${ws.avgHandoffs} per workplan</div></div>
         <div class="an-kpi"><div class="an-kpi-lbl">Checkpoint &amp; Restore</div><div class="an-kpi-val">${fmtNum(ws.checkpointCount)}</div><div class="an-kpi-sub">restore dilakukan: ${fmtNum(ws.checkpointRestores)}x</div></div>
       </div>

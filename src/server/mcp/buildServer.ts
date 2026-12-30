@@ -17,6 +17,7 @@ import { formatHandoff, readHandoff } from "../core/handoff.js";
 import { runVerifyLevel, type VerifyLevel } from "../core/verify.js";
 import { inspectUiLayout } from "../core/uiInspector.js";
 import { executionSucceeded } from "../core/activityLog.js";
+import { extractProcessResult } from "../core/analytics.js";
 import { getMcpToolUsage, recordMcpToolUsage, summarizeCodeContext } from "../core/mcpOptimization.js";
 import { parseExternalToolName } from "../core/mcpBridge.js";
 
@@ -329,6 +330,7 @@ function reg(server: McpServer, name: string, cfg: Record<string, any>, handler:
           durationMs: Date.now() - t0,
           inputBytes,
           outputBytes,
+          ...(failed ? {} : extractProcessResult(targetName, result)),
           ...(errCode ? { error: errCode } : {}),
         });
       }

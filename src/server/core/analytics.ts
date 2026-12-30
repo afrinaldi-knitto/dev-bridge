@@ -4,6 +4,7 @@ import type { Ctx } from "../context.js";
 import type { ProjectHost } from "./projectHost.js";
 import type { Workplan } from "./workplan.js";
 import { redactSecrets } from "../util/redact.js";
+import { executionSucceeded } from "./activityLog.js";
 
 export type AiMetricKind =
   | "tool"
@@ -11,7 +12,8 @@ export type AiMetricKind =
   | "approval"
   | "killswitch"
   | "checkpoint_restore"
-  | "file_lock_conflict";
+  | "file_lock_conflict"
+  | "job";
 
 export type AnalyticsScope = "project" | "all";
 export type AnalyticsRange = "session" | "24h" | "7d" | "30d" | "all";
@@ -34,6 +36,36 @@ export interface AiMetricEvent {
   decision?: string;
   killSwitchOn?: boolean;
   detail?: string;
+  executionStatus?: string;
+  exitCode?: number | null;
+  jobId?: string;
+}
+
+/** Tool yang hasilnya ditentukan proses, bukan sekadar pemanggilan tool tanpa error. */
+const PROCESS_TOOLS = new Set(["run_command", "run_shell", "run_task", "verify_project"]);
+
+export function extractProcessResult(tool: string, result: unknown): Pick<AiMetricEvent, "executionStatus" | "exitCode" | "jobId"> {
+  if (!PROCESS_TOOLS.has(tool)) return {};
+  try {
+    const body = JSON.parse((result as any).content[0].text);
+    if (tool === "verify_project") return { executionStatus: body.ok ? "done" : "failed", exitCode: body.ok ? 0 : 1 };
+    return {
+      ...(typeof body.status === "string" ? { executionStatus: body.status } : {}),
+      ...(typeof body.exitCode === "number" ? { exitCode: body.exitCode } : {}),
+      ...(typeof body.job_id === "string" ? { jobId: body.job_id } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function outcomeOf(e: AiMetricEvent, jobExits: Map<string, number | null>): "ok" | "fail" | "unknown" {
+  if (e.ok === false) return "fail";
+  if (!PROCESS_TOOLS.has(e.tool ?? "")) return "ok";
+  const key = `${e.projectId}:${e.jobId}`;
+  if (e.jobId && jobExits.has(key)) return jobExits.get(key) === 0 ? "ok" : "fail";
+  if (!e.executionStatus || e.executionStatus === "running") return "unknown";
+  return executionSucceeded(e.executionStatus, e.exitCode) ? "ok" : "fail";
 }
 
 export interface AnalyticsQuery {
@@ -58,7 +90,7 @@ export interface AnalyticsAgentRow {
   revoked: boolean;
   calls: number;
   errors: number;
-  successRate: number;
+  successRate: number | null;
   avgDurationMs: number;
   inputBytes: number;
   outputBytes: number;
@@ -81,13 +113,26 @@ export interface AnalyticsToolRow {
   serverName?: string;
   calls: number;
   errors: number;
-  errorRate: number;
+  errorRate: number | null;
   avgDurationMs: number;
   maxDurationMs: number;
   inputBytes: number;
   outputBytes: number;
   maxOutputBytes: number;
+  avgOutputBytes: number;
+  /** Perkiraan: dipanggil lagi oleh agent yang sama tepat setelah gagal (argumen tidak dibandingkan). */
+  retriesAfterError: number;
   estContextTokens: number;
+}
+
+export interface AnalyticsPeriod {
+  totalCalls: number;
+  errorCalls: number;
+  successRate: number | null;
+  avgDurationMs: number;
+  estContextTokens: number;
+  verifyPassRate: number | null;
+  truncated: boolean;
 }
 
 export interface AnalyticsReport {
@@ -101,12 +146,20 @@ export interface AnalyticsReport {
     projects: { id: string; name: string }[];
     readOnly: true;
     disclaimer: string;
+    coverage: {
+      eventCount: number;
+      firstEventAt: string | null;
+      lastEventAt: string | null;
+      truncatedProjects: string[];
+      unknownOutcome: number;
+      timelinePoints: number;
+    };
   };
   overview: {
     totalCalls: number;
     successCalls: number;
     errorCalls: number;
-    successRate: number;
+    successRate: number | null;
     avgDurationMs: number;
     p95DurationMs: number;
     totalInputBytes: number;
@@ -122,8 +175,10 @@ export interface AnalyticsReport {
     approvalsDenied: number;
     approvalsTimeout: number;
     verifyTotal: number;
-    verifyPassRate: number;
+    verifyPassRate: number | null;
     timeline: AnalyticsTimelinePoint[];
+    /** null untuk rentang tanpa pembanding (sesi/semua) atau bila periode sebelumnya kosong. */
+    previous: AnalyticsPeriod | null;
   };
   agents: AnalyticsAgentRow[];
   tools: {
@@ -146,7 +201,7 @@ export interface AnalyticsReport {
       interruptedCount: number;
       pausedCount: number;
       abortedCount: number;
-      completionRate: number;
+      completionRate: number | null;
       totalHandoffs: number;
       avgHandoffs: number;
       checkpointCount: number;
@@ -175,7 +230,7 @@ export interface AnalyticsReport {
       total: number;
       passed: number;
       failed: number;
-      passRate: number;
+      passRate: number | null;
       byLevel: { level: string; total: number; passed: number; failed: number }[];
     };
     fileMutations: {
@@ -250,8 +305,9 @@ function clipDetail(s: unknown, max = 180): string | undefined {
   return text.length > max ? text.slice(0, max) + "…" : text;
 }
 
-function roundPct(num: number, den: number): number {
-  if (!den) return 0;
+/** null = belum ada data; UI menampilkannya sebagai "–". */
+function roundPct(num: number, den: number): number | null {
+  if (!den) return null;
   return Math.round((num / den) * 1000) / 10;
 }
 
@@ -267,7 +323,7 @@ function percentile95(values: number[]): number {
 }
 
 /** Baca tail file JSONL secara aman (dibatasi byte agar memori tidak meledak pada log lama). */
-async function readJsonlTail(filePath: string, maxBytes = MAX_TAIL_READ_BYTES): Promise<any[]> {
+async function readJsonlTail(filePath: string, onCut: () => void, maxBytes = MAX_TAIL_READ_BYTES): Promise<any[]> {
   try {
     const st = await stat(filePath);
     if (!st.isFile() || st.size === 0) return [];
@@ -275,6 +331,7 @@ async function readJsonlTail(filePath: string, maxBytes = MAX_TAIL_READ_BYTES): 
     if (st.size <= maxBytes) {
       text = await readFile(filePath, "utf8");
     } else {
+      onCut();
       const fh = await open(filePath, "r");
       try {
         const buf = Buffer.alloc(maxBytes);
@@ -287,6 +344,7 @@ async function readJsonlTail(filePath: string, maxBytes = MAX_TAIL_READ_BYTES): 
       }
     }
     const lines = text.split(/\r?\n/);
+    if (lines.length > MAX_PARSED_LINES + 1) onCut();
     const slice = lines.length > MAX_PARSED_LINES ? lines.slice(-MAX_PARSED_LINES) : lines;
     const out: any[] = [];
     for (const line of slice) {
@@ -338,7 +396,11 @@ function mapLegacyActivityToMetric(entry: any, projectId: string, projectName: s
     agentId: entry.agentId,
     agentLabel: entry.agentLabel,
     tool: entry.tool,
-    ok: Boolean(entry.ok),
+    // Bila ada status proses, ok di sini hanya berarti tool-nya tidak error; hasil proses dinilai outcomeOf.
+    ok: entry.executionStatus ? !entry.error : Boolean(entry.ok),
+    executionStatus: entry.executionStatus,
+    exitCode: entry.exitCode,
+    jobId: entry.jobId,
     durationMs: typeof entry.durationMs === "number" ? entry.durationMs : 0,
     inputBytes: approxInput,
     outputBytes: 0,
@@ -407,8 +469,8 @@ export class AiMetricsStore {
     return event;
   }
 
-  async readEvents(sinceMs: number | null): Promise<AiMetricEvent[]> {
-    const fromDisk = await readProjectEventsFromDisk(this.root, this.projectId, this.projectName, sinceMs);
+  async readEvents(sinceMs: number | null, coverage?: { truncated: boolean }): Promise<AiMetricEvent[]> {
+    const fromDisk = await readProjectEventsFromDisk(this.root, this.projectId, this.projectName, sinceMs, coverage);
     const seen = new Set(fromDisk.map(dedupeKey));
     const merged = [...fromDisk];
     for (const e of this.entries) {
@@ -428,9 +490,17 @@ export async function readProjectEventsFromDisk(
   projectId: string,
   projectName: string,
   sinceMs: number | null,
+  coverage?: { truncated: boolean },
 ): Promise<AiMetricEvent[]> {
+  // Terpotong = ada data lama yang tidak dibaca DAN rentang yang diminta menjangkau ke sana.
+  const readLog = async (file: string) => {
+    let cut = await stat(`${file}.1`).then(() => true, () => false);
+    const rows = await readJsonlTail(file, () => { cut = true; });
+    if (coverage && cut && (sinceMs === null || !(Date.parse(rows[0]?.ts) <= sinceMs))) coverage.truncated = true;
+    return rows;
+  };
   const metricsPath = path.join(root, ".devbridge", "ai-metrics.jsonl");
-  const rawMetrics = await readJsonlTail(metricsPath);
+  const rawMetrics = await readLog(metricsPath);
   const events: AiMetricEvent[] = [];
   for (const item of rawMetrics) {
     if (!item || typeof item.ts !== "string" || typeof item.kind !== "string") continue;
@@ -446,7 +516,7 @@ export async function readProjectEventsFromDisk(
   // Backfill dari activity.jsonl bila project lama belum punya ai-metrics.jsonl
   if (!events.some((e) => e.kind === "tool")) {
     const actPath = path.join(root, ".devbridge", "activity.jsonl");
-    const rawAct = await readJsonlTail(actPath);
+    const rawAct = await readLog(actPath);
     for (const item of rawAct) {
       const mapped = mapLegacyActivityToMetric(item, projectId, projectName);
       if (!mapped) continue;
@@ -545,11 +615,22 @@ export async function buildAnalyticsReport(
   const activeLocks: { path: string; agentId: string; hasConflict: boolean; projectName: string }[] = [];
   const recentDiagnostics: { projectName: string; file: string; line: number; message: string }[] = [];
 
+  const truncatedProjects: string[] = [];
+  const prevSinceMs = sinceMs !== null && range !== "session" ? sinceMs - (Date.now() - sinceMs) : null;
+  const wideEvents: AiMetricEvent[] = [];
+  const prevCoverage = { truncated: false };
   await Promise.all(targets.map(async (t) => {
+    const cov = { truncated: false };
     const events = t.runtime
-      ? await t.runtime.analytics.readEvents(sinceMs)
-      : await readProjectEventsFromDisk(t.root, t.id, t.name, sinceMs);
+      ? await t.runtime.analytics.readEvents(sinceMs, cov)
+      : await readProjectEventsFromDisk(t.root, t.id, t.name, sinceMs, cov);
     allEvents.push(...events);
+    if (cov.truncated) truncatedProjects.push(t.name);
+    if (prevSinceMs !== null) {
+      wideEvents.push(...(t.runtime
+        ? await t.runtime.analytics.readEvents(prevSinceMs, prevCoverage)
+        : await readProjectEventsFromDisk(t.root, t.id, t.name, prevSinceMs, prevCoverage)));
+    }
 
     if (t.runtime) {
       const wpSnap = t.runtime.workplans.snapshot();
@@ -614,8 +695,10 @@ export async function buildAnalyticsReport(
   const restoreEvents = events.filter((e) => e.kind === "checkpoint_restore");
   const lockConflictEvents = events.filter((e) => e.kind === "file_lock_conflict");
 
+  const jobExits = new Map([...wideEvents, ...allEvents].filter((e) => e.kind === "job").map((e) => [`${e.projectId}:${e.jobId}`, e.exitCode ?? null]));
   let successCalls = 0;
   let errorCalls = 0;
+  let unknownCalls = 0;
   let totalDuration = 0;
   const durations: number[] = [];
   let totalInputBytes = 0;
@@ -629,7 +712,7 @@ export async function buildAnalyticsReport(
 
   type ToolAgg = {
     tool: string; isExternal: boolean; serverName?: string;
-    calls: number; errors: number; totalDur: number; maxDur: number;
+    calls: number; errors: number; unknown: number; totalDur: number; maxDur: number;
     inputBytes: number; outputBytes: number; maxOutputBytes: number;
   };
   const toolMap = new Map<string, ToolAgg>();
@@ -637,7 +720,7 @@ export async function buildAnalyticsReport(
   const errorCodeMap = new Map<string, { count: number; tools: Map<string, number> }>();
 
   type AgentAgg = {
-    calls: number; errors: number; totalDur: number;
+    calls: number; errors: number; unknown: number; totalDur: number;
     inputBytes: number; outputBytes: number;
     approvalsApproved: number; approvalsDenied: number; approvalsTimeout: number;
     projects: Set<string>; filesTouched: Set<string>;
@@ -649,7 +732,7 @@ export async function buildAnalyticsReport(
     let a = agentMap.get(id);
     if (!a) {
       a = {
-        calls: 0, errors: 0, totalDur: 0, inputBytes: 0, outputBytes: 0,
+        calls: 0, errors: 0, unknown: 0, totalDur: 0, inputBytes: 0, outputBytes: 0,
         approvalsApproved: 0, approvalsDenied: 0, approvalsTimeout: 0,
         projects: new Set(), filesTouched: new Set(),
         workplansTotal: 0, workplansCompleted: 0, workplansInterrupted: 0, handoffCount: 0,
@@ -674,12 +757,13 @@ export async function buildAnalyticsReport(
 
   for (const e of toolEvents) {
     const tool = e.tool || "unknown";
-    const ok = e.ok !== false;
+    const outcome = outcomeOf(e, jobExits);
+    const ok = outcome !== "fail";
     const dur = Math.max(0, Number(e.durationMs ?? 0));
     const inB = Math.max(0, Number(e.inputBytes ?? 0));
     const outB = Math.max(0, Number(e.outputBytes ?? 0));
 
-    if (ok) successCalls++; else errorCalls++;
+    if (outcome === "ok") successCalls++; else if (outcome === "fail") errorCalls++; else unknownCalls++;
     totalDuration += dur;
     durations.push(dur);
     totalInputBytes += inB;
@@ -710,10 +794,11 @@ export async function buildAnalyticsReport(
 
     const ta = toolMap.get(tool) ?? {
       tool, isExternal, serverName,
-      calls: 0, errors: 0, totalDur: 0, maxDur: 0, inputBytes: 0, outputBytes: 0, maxOutputBytes: 0,
+      calls: 0, errors: 0, unknown: 0, totalDur: 0, maxDur: 0, inputBytes: 0, outputBytes: 0, maxOutputBytes: 0,
     };
     ta.calls++;
     if (!ok) ta.errors++;
+    if (outcome === "unknown") ta.unknown++;
     ta.totalDur += dur;
     ta.maxDur = Math.max(ta.maxDur, dur);
     ta.inputBytes += inB;
@@ -725,6 +810,7 @@ export async function buildAnalyticsReport(
     const aa = ensureAgent(aid);
     aa.calls++;
     if (!ok) aa.errors++;
+    if (outcome === "unknown") aa.unknown++;
     aa.totalDur += dur;
     aa.inputBytes += inB;
     aa.outputBytes += outB;
@@ -732,7 +818,7 @@ export async function buildAnalyticsReport(
     if (!aa.lastSeenAt || e.ts > aa.lastSeenAt) aa.lastSeenAt = e.ts;
 
     if (!ok) {
-      const code = e.error || "UNKNOWN_ERROR";
+      const code = e.error || (PROCESS_TOOLS.has(tool) ? "PROCESS_FAILED" : "UNKNOWN_ERROR");
       const ec = errorCodeMap.get(code) ?? { count: 0, tools: new Map() };
       ec.count++;
       ec.tools.set(tool, (ec.tools.get(tool) ?? 0) + 1);
@@ -744,6 +830,37 @@ export async function buildAnalyticsReport(
 
     if (tool in fileMutations) fileMutations[tool as keyof typeof fileMutations]++;
     if (tool in shellUsage) shellUsage[tool as keyof typeof shellUsage]++;
+  }
+
+  // Periode sebelumnya dengan panjang yang sama, dinilai dengan aturan yang sama.
+  const before = wideEvents.filter((e) => Date.parse(e.ts) < sinceMs! && (!agentFilter || e.agentId === agentFilter));
+  const beforeTools = before.filter((e) => e.kind === "tool");
+  const beforeVerify = before.filter((e) => e.kind === "verify");
+  const beforeOutcomes = beforeTools.map((e) => outcomeOf(e, jobExits));
+  const beforeFail = beforeOutcomes.filter((o) => o === "fail").length;
+  const beforeOk = beforeOutcomes.filter((o) => o === "ok").length;
+  const sum = (pick: (e: AiMetricEvent) => unknown) => beforeTools.reduce((n, e) => n + Math.max(0, Number(pick(e) ?? 0)), 0);
+  const previous: AnalyticsPeriod | null = before.some((e) => e.kind === "tool" || e.kind === "verify")
+    ? {
+        totalCalls: beforeTools.length,
+        errorCalls: beforeFail,
+        successRate: roundPct(beforeOk, beforeOk + beforeFail),
+        avgDurationMs: beforeTools.length ? Math.round(sum((e) => e.durationMs) / beforeTools.length) : 0,
+        estContextTokens: estimateTokens(sum((e) => e.inputBytes) + sum((e) => e.outputBytes)),
+        verifyPassRate: roundPct(beforeVerify.filter((e) => e.ok).length, beforeVerify.length),
+        truncated: prevCoverage.truncated,
+      }
+    : null;
+
+  // Pengulangan setelah gagal, per agent per project. Polling get_task_output tidak memutus urutan.
+  const retries = new Map<string, number>();
+  const lastFailed = new Map<string, string | null>();
+  for (const e of [...toolEvents].sort((a, b) => a.ts.localeCompare(b.ts))) {
+    const tool = e.tool || "unknown";
+    if (tool === "get_task_output") continue;
+    const key = `${e.projectId}:${e.agentId || "static:shared"}`;
+    if (lastFailed.get(key) === tool) retries.set(tool, (retries.get(tool) ?? 0) + 1);
+    lastFailed.set(key, outcomeOf(e, jobExits) === "fail" ? tool : null);
   }
 
   // Approvals aggregation
@@ -830,7 +947,7 @@ export async function buildAnalyticsReport(
         revoked: Boolean(p?.revoked),
         calls: a.calls,
         errors: a.errors,
-        successRate: a.calls ? roundPct(a.calls - a.errors, a.calls) : 100,
+        successRate: roundPct(a.calls - a.errors - a.unknown, a.calls - a.unknown),
         avgDurationMs: a.calls ? Math.round(a.totalDur / a.calls) : 0,
         inputBytes: a.inputBytes,
         outputBytes: a.outputBytes,
@@ -857,12 +974,14 @@ export async function buildAnalyticsReport(
       serverName: t.serverName,
       calls: t.calls,
       errors: t.errors,
-      errorRate: roundPct(t.errors, t.calls),
+      errorRate: roundPct(t.errors, t.calls - t.unknown),
       avgDurationMs: t.calls ? Math.round(t.totalDur / t.calls) : 0,
       maxDurationMs: Math.round(t.maxDur),
       inputBytes: t.inputBytes,
       outputBytes: t.outputBytes,
       maxOutputBytes: t.maxOutputBytes,
+      avgOutputBytes: t.calls ? Math.round(t.outputBytes / t.calls) : 0,
+      retriesAfterError: retries.get(t.tool) ?? 0,
       estContextTokens: estimateTokens(t.inputBytes + t.outputBytes),
     }))
     .sort((a, b) => b.calls - a.calls || b.outputBytes - a.outputBytes);
@@ -933,7 +1052,8 @@ export async function buildAnalyticsReport(
 
   const totalCalls = toolEvents.length;
   const verifyTotal = verifyEvents.length;
-  const terminalWp = wpCompleted + wpAborted;
+  // Semua workplan yang tidak sedang berjalan; yang terhenti/dijeda belum selesai, jadi ikut jadi pembagi.
+  const settledWp = wpCompleted + wpAborted + wpInterrupted + wpPaused;
   const totalMutations = fileMutations.write_file + fileMutations.str_replace + fileMutations.delete_path + fileMutations.move_path + fileMutations.write_binary_file;
 
   return {
@@ -947,12 +1067,20 @@ export async function buildAnalyticsReport(
       projects: targets.map((t) => ({ id: t.id, name: t.name })),
       readOnly: true,
       disclaimer: DISCLAIMER,
+      coverage: {
+        eventCount: events.filter((e) => e.kind !== "job").length,
+        firstEventAt: events.reduce<string | null>((m, e) => (!m || e.ts < m ? e.ts : m), null),
+        lastEventAt: events.reduce<string | null>((m, e) => (!m || e.ts > m ? e.ts : m), null),
+        truncatedProjects,
+        unknownOutcome: unknownCalls,
+        timelinePoints: timelineMap.size,
+      },
     },
     overview: {
       totalCalls,
       successCalls,
       errorCalls,
-      successRate: totalCalls ? roundPct(successCalls, totalCalls) : 100,
+      successRate: roundPct(successCalls, successCalls + errorCalls),
       avgDurationMs: totalCalls ? Math.round(totalDuration / totalCalls) : 0,
       p95DurationMs: percentile95(durations),
       totalInputBytes,
@@ -968,8 +1096,9 @@ export async function buildAnalyticsReport(
       approvalsDenied,
       approvalsTimeout,
       verifyTotal,
-      verifyPassRate: verifyTotal ? roundPct(verifyPassed, verifyTotal) : 100,
+      verifyPassRate: roundPct(verifyPassed, verifyTotal),
       timeline: [...timelineMap.values()].sort((a, b) => a.bucket.localeCompare(b.bucket)).slice(-30),
+      previous,
     },
     agents: agentRows,
     tools: {
@@ -992,7 +1121,7 @@ export async function buildAnalyticsReport(
         interruptedCount: wpInterrupted,
         pausedCount: wpPaused,
         abortedCount: wpAborted,
-        completionRate: terminalWp ? roundPct(wpCompleted, terminalWp) : (wpCompleted ? 100 : 0),
+        completionRate: roundPct(wpCompleted, settledWp),
         totalHandoffs,
         avgHandoffs: combinedWorkplans.length ? Math.round((totalHandoffs / combinedWorkplans.length) * 100) / 100 : 0,
         checkpointCount,
@@ -1007,7 +1136,7 @@ export async function buildAnalyticsReport(
         total: verifyTotal,
         passed: verifyPassed,
         failed: verifyFailed,
-        passRate: verifyTotal ? roundPct(verifyPassed, verifyTotal) : 100,
+        passRate: roundPct(verifyPassed, verifyTotal),
         byLevel: [...verifyLevelMap.values()].sort((a, b) => b.total - a.total),
       },
       fileMutations: {
@@ -1070,8 +1199,13 @@ export function analyticsToCsv(report: AnalyticsReport): string {
   // Overview KPIs
   const o = report.overview;
   lines.push(csvRow(["overview", "meta", `${report.meta.scope}/${report.meta.range}`, o.totalCalls, o.errorCalls, o.successRate, o.avgDurationMs, o.totalInputBytes, o.totalOutputBytes, o.estContextTokens, `p95=${o.p95DurationMs}ms;projects=${report.meta.projectCount}`]));
-  lines.push(csvRow(["overview", "verify", "Verifikasi", o.verifyTotal, o.verifyTotal - Math.round((o.verifyPassRate / 100) * o.verifyTotal), o.verifyPassRate, "", "", "", "", ""]));
+  lines.push(csvRow(["overview", "verify", "Verifikasi", o.verifyTotal, report.quality.verify.failed, o.verifyPassRate, "", "", "", "", ""]));
   lines.push(csvRow(["overview", "approvals", "Persetujuan", o.approvalsApproved + o.approvalsDenied + o.approvalsTimeout + o.approvalsPending, o.approvalsDenied + o.approvalsTimeout, "", "", "", "", "", `approved=${o.approvalsApproved};denied=${o.approvalsDenied};timeout=${o.approvalsTimeout};pending=${o.approvalsPending}`]));
+
+  const p = o.previous;
+  if (p) lines.push(csvRow(["previous", "meta", "Periode sebelumnya", p.totalCalls, p.errorCalls, p.successRate, p.avgDurationMs, "", "", p.estContextTokens, `verifyPassRate=${p.verifyPassRate ?? "-"};truncated=${p.truncated}`]));
+  const c = report.meta.coverage;
+  lines.push(csvRow(["coverage", "data", "Cakupan data", c.eventCount, "", "", "", "", "", "", `first=${c.firstEventAt ?? "-"};last=${c.lastEventAt ?? "-"};truncated=${c.truncatedProjects.join("|") || "-"};unknownOutcome=${c.unknownOutcome}`]));
 
   // Agents
   for (const a of report.agents) {
@@ -1080,7 +1214,7 @@ export function analyticsToCsv(report: AnalyticsReport): string {
 
   // Tools
   for (const t of report.tools.byTool) {
-    lines.push(csvRow(["tool", t.tool, t.isExternal ? `ext:${t.serverName ?? ""}` : "internal", t.calls, t.errors, t.errorRate, t.avgDurationMs, t.inputBytes, t.outputBytes, t.estContextTokens, `maxMs=${t.maxDurationMs};maxOut=${t.maxOutputBytes}`]));
+    lines.push(csvRow(["tool", t.tool, t.isExternal ? `ext:${t.serverName ?? ""}` : "internal", t.calls, t.errors, t.errorRate, t.avgDurationMs, t.inputBytes, t.outputBytes, t.estContextTokens, `maxMs=${t.maxDurationMs};maxOut=${t.maxOutputBytes};avgOut=${t.avgOutputBytes};retriesAfterErrorEst=${t.retriesAfterError}`]));
   }
 
   // Workplans
