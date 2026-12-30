@@ -17,7 +17,7 @@ program
   .description("Mulai server (MCP + UI lokal) untuk sebuah root project")
   .option("--root <path>", "Folder project yang diekspos (bila kosong: folder saat ini, lalu pilih dari layar Hubungkan)")
   .option("--port <number>", "Port lokal (bind 127.0.0.1)", "7777")
-  .option("--tunnel <mode>", "quick | named | off", "off")
+  .option("--tunnel <mode>", "quick | named | tailscale | off", "off")
   .option("--name <name>", "Nama named tunnel", "devbridge")
   .option("--hostname <host>", "Hostname publik named tunnel, mis. mcp.domainmu.com")
   .option("--launch-key <key>", "Kunci UI yang sudah ditentukan (dipakai saat restart dari UI)")
@@ -34,9 +34,9 @@ program
       process.exit(1);
     }
     const port = Number(o.port);
-    const tunnel = (o.tunnel ?? "off") as "quick" | "named" | "off";
-    if (!["quick", "named", "off"].includes(tunnel)) {
-      console.error("[devbridge] --tunnel harus quick|named|off");
+    const tunnel = (o.tunnel ?? "off") as "quick" | "named" | "tailscale" | "off";
+    if (!["quick", "named", "tailscale", "off"].includes(tunnel)) {
+      console.error("[devbridge] --tunnel harus quick|named|tailscale|off");
       process.exit(1);
     }
 

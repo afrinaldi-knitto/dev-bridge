@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, createReadStream, openSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,8 @@ import {
   type HostMcpSourceDef,
 } from "../core/mcpDiscovery.js";
 import { freshEnv, refreshFreshPath, resolveCommand } from "../core/commandEnv.js";
-import { GuardError, ToolError } from "../core/pathGuard.js";
+import { GuardError, ToolError, relPosix, resolveSafeDetailed } from "../core/pathGuard.js";
+import { guessMime } from "../core/fileService.js";
 import { detectPackageManager, gitDiff, gitInfo, gitStatus } from "../core/projectInfo.js";
 import { analyticsToCsv, buildAnalyticsReport, type AnalyticsRange, type AnalyticsScope } from "../core/analytics.js";
 import type { ProjectHost } from "../core/projectHost.js";
@@ -215,6 +216,63 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
   }));
   app.get("/api/tree", ah(async (req, res) => res.json(await ctx.files.tree(String(req.query.path ?? ""), Number(req.query.depth ?? 3), req.query.glob ? String(req.query.glob) : undefined))));
   app.get("/api/file", ah(async (req, res) => res.json(await ctx.files.read(String(req.query.path ?? ""), undefined, undefined, "ui"))));
+  app.get("/api/file/raw", ah(async (req, res) => {
+    const reqPath = String(req.query.path ?? "").trim();
+    if (!reqPath) throw new ToolError("NOT_FOUND", "path file kosong");
+    const { abs, realRoot } = await resolveSafeDetailed(ctx.root, reqPath, ctx.config.denylist ?? []);
+    const rel = relPosix(realRoot, abs);
+    const st = await stat(abs);
+    if (!st.isFile()) throw new ToolError("NOT_FOUND", `bukan file biasa: ${rel}`);
+    const mime = guessMime(rel);
+    const total = st.size;
+    res.set({
+      "Content-Type": mime,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Accept-Ranges": "bytes",
+    });
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+      if (!m) {
+        res.set("Content-Range", `bytes */${total}`);
+        return res.status(416).end();
+      }
+      const startStr = m[1] ?? "";
+      const endStr = m[2] ?? "";
+      let start: number;
+      let end: number;
+      if (startStr === "" && endStr === "") {
+        res.set("Content-Range", `bytes */${total}`);
+        return res.status(416).end();
+      } else if (startStr === "") {
+        const suffix = Number(endStr);
+        if (!Number.isFinite(suffix) || suffix <= 0) {
+          res.set("Content-Range", `bytes */${total}`);
+          return res.status(416).end();
+        }
+        start = Math.max(0, total - suffix);
+        end = Math.max(0, total - 1);
+      } else {
+        start = Number(startStr);
+        end = endStr === "" ? total - 1 : Number(endStr);
+      }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+        res.set("Content-Range", `bytes */${total}`);
+        return res.status(416).end();
+      }
+      end = Math.min(end, total - 1);
+      res.status(206).set({
+        "Content-Range": `bytes ${start}-${end}/${total}`,
+        "Content-Length": String(end - start + 1),
+      });
+      createReadStream(abs, { start, end }).on("error", () => { if (!res.headersSent) res.status(500).end(); else res.destroy(); }).pipe(res);
+      return;
+    }
+    res.set("Content-Length", String(total));
+    if (total === 0) return res.status(200).end();
+    createReadStream(abs).on("error", () => { if (!res.headersSent) res.status(500).end(); else res.destroy(); }).pipe(res);
+  }));
   app.put("/api/file", ah(async (req, res) => {
     const t0 = Date.now();
     ctx.agentStatus.setActivity(`Mengedit ${String(req.body.path)} (UI)`, "write_file", "ui");
@@ -579,10 +637,10 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
   app.get("/api/tunnel", ah(async (_req, res) => res.json({ ...ctx.tunnel.info(), cloudflared: await cloudflaredVersion(), tokenMaskedHint: "Lihat token di log CLI / panel Connection (hanya pemilik mesin ini yang bisa membukanya)." })));
   app.post("/api/tunnel/start", ah(async (req, res) => {
     const rawMode = String(req.body?.mode ?? ctx.config.tunnel?.mode ?? "quick");
-    if (!["quick", "named", "off"].includes(rawMode)) {
-      throw new ToolError("INVALID_ARGS", `mode tunnel tidak valid: ${rawMode} (pilih quick, named, atau off)`);
+    if (!["quick", "named", "tailscale", "off"].includes(rawMode)) {
+      throw new ToolError("INVALID_ARGS", `mode tunnel tidak valid: ${rawMode} (pilih quick, named, tailscale, atau off)`);
     }
-    const mode = rawMode as "quick" | "named" | "off";
+    const mode = rawMode as "quick" | "named" | "tailscale" | "off";
     const name = String(req.body?.name ?? ctx.config.tunnel?.name ?? "").trim();
     const hostname = String(req.body?.hostname ?? ctx.config.tunnel?.hostname ?? "").trim();
     if (mode === "named" && !name) {
@@ -751,7 +809,7 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     const root = path.resolve(String(req.body?.root || ctx.root));
     const st = await stat(root).catch(() => null);
     if (!st?.isDirectory()) throw new ToolError("NOT_FOUND", `folder project tidak ditemukan: ${root}`);
-    const tunnel = ["quick", "named", "off"].includes(String(req.body?.tunnel)) ? String(req.body.tunnel) : "off";
+    const tunnel = ["quick", "named", "tailscale", "off"].includes(String(req.body?.tunnel)) ? String(req.body.tunnel) : "off";
     const cliPath = path.resolve(process.argv[1] ?? "");
     if (!cliPath.endsWith(".js")) throw new ToolError("INTERNAL", "entry CLI tidak ditemukan untuk restart", { hint: "Restart dari UI hanya bekerja dari build dist (node bin/devbridge.js start). Di mode dev (tsx watch), restart manual di terminal." });
     const launchKey = randomBytes(24).toString("base64url");

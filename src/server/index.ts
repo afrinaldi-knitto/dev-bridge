@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Express } from "express";
@@ -27,7 +28,7 @@ export interface StartedDevBridge {
 export async function startDevBridge(opts: {
   root: string;
   port?: number;
-  tunnel?: "quick" | "named" | "off";
+  tunnel?: "quick" | "named" | "tailscale" | "off";
   tunnelName?: string;
   hostname?: string;
   withWatcher?: boolean;
@@ -69,10 +70,15 @@ export async function startDevBridge(opts: {
     agentsFile: opts.agentsFile,
   });
   await ctx.workplans.load().catch(() => {});
+  const isVitest = process.env.VITEST === "true" || process.env.VITEST === "1";
+  const tempProjectsFile = !opts.projectsFile && isVitest
+    ? path.join(tmpdir(), `devbridge-test-projects-${process.pid}-${randomBytes(4).toString("hex")}.json`)
+    : null;
   const host = new ProjectHost(
     { bus: ctx.bus, tunnel: ctx.tunnel, oauth: ctx.oauth, vault: ctx.vault, mcpRegistry: ctx.mcpRegistry, agents: ctx.agents, token: ctx.token, port },
     {
-      projectsFile: opts.projectsFile ?? path.join(globalConfigDir(), "projects.json"),
+      projectsFile: opts.projectsFile ?? tempProjectsFile ?? path.join(globalConfigDir(), "projects.json"),
+      ignoreTempProjects: !opts.projectsFile && !isVitest,
       withWatcher: opts.withWatcher !== false,
     },
   );
@@ -188,6 +194,9 @@ export async function startDevBridge(opts: {
         ]);
       } catch { /* abaikan */ }
       try { updateManager.dispose(); } catch { /* abaikan */ }
+      if (tempProjectsFile) {
+        try { const { rm } = await import("node:fs/promises"); await rm(tempProjectsFile, { force: true }); } catch { /* abaikan */ }
+      }
       await closeHttpServer();
     },
     // Close untuk update: jangan stop tunnel, jangan freeze workplan sebagai shutdown, jangan cancel task.

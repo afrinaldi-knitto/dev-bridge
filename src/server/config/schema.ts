@@ -153,7 +153,7 @@ export const ProjectConfigSchema = z.object({
   denylist: z.array(z.string()).optional(),
   tunnel: z
     .object({
-      mode: z.enum(["quick", "named", "off"]).default("off"),
+      mode: z.enum(["quick", "named", "tailscale", "off"]).default("off"),
       name: z.string().optional(),
       hostname: z.string().optional(),
     })

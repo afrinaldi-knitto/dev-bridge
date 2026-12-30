@@ -70,9 +70,15 @@ describe("UI: posisi scroll tidak tereset oleh update", () => {
     expect(ui).toContain('id="removeProjectDlg"');
     expect(ui).toContain('id="removeProjectList"');
     expect(ui).toContain('id="removeProjectCancel"');
+    expect(ui).toContain('id="removeProjectSelectAll"');
+    expect(ui).toContain('id="removeProjectCount"');
+    expect(ui).toContain('id="removeProjectSelected"');
     const modalBody = fnBody(ui, "openRemoveProjectModal");
     expect(modalBody).toContain("data-rm-project=");
+    expect(modalBody).toContain("data-rm-check=");
     expect(modalBody).toContain("confirmRemoveProject(target)");
+    expect(modalBody).toContain("confirmRemoveProjects(targets)");
     expect(fnBody(ui, "confirmRemoveProject")).toContain('/api/projects/" + encodeURIComponent(target.id)');
+    expect(fnBody(ui, "confirmRemoveProjects")).toContain('/api/projects/" + encodeURIComponent(target.id)');
   });
 });

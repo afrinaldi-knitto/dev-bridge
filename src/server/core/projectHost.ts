@@ -6,7 +6,7 @@ import { defaultTasks } from "./projectInfo.js";
 import { startWatcher } from "./watcher.js";
 import { projectIdOf, type FreezeReason } from "./workplan.js";
 import { ToolError } from "./pathGuard.js";
-import { ProjectRegistry, type ProjectEntry } from "./projectRegistry.js";
+import { ProjectRegistry, isTempProjectPath, type ProjectEntry } from "./projectRegistry.js";
 import type { AgentRegistry } from "./agentRegistry.js";
 import type { EventBus } from "../util/eventBus.js";
 import type { TunnelManager } from "../tunnel/tunnelManager.js";
@@ -51,9 +51,9 @@ export class ProjectHost {
 
   constructor(
     private shared: ProjectHostShared,
-    opts: { projectsFile: string; withWatcher?: boolean },
+    opts: { projectsFile: string; withWatcher?: boolean; ignoreTempProjects?: boolean },
   ) {
-    this.projects = new ProjectRegistry(opts.projectsFile);
+    this.projects = new ProjectRegistry(opts.projectsFile, { ignoreTempProjects: opts.ignoreTempProjects });
     this.withWatcher = opts.withWatcher !== false;
   }
 
@@ -156,6 +156,9 @@ export class ProjectHost {
     if (!resolved) throw new ToolError("NOT_FOUND", `Folder project tidak ditemukan: ${path.resolve(input)}`);
     const st = await stat(resolved).catch(() => null);
     if (!st?.isDirectory()) throw new ToolError("NOT_FOUND", `Path bukan folder project: ${resolved}`);
+    if (this.projects.ignoreTempProjects && isTempProjectPath(resolved)) {
+      throw new ToolError("INVALID_ARGS", "Folder temp sistem tidak dapat dimuat sebagai project.");
+    }
     let name = path.basename(resolved);
     try {
       const pkg = JSON.parse(await readFile(path.join(resolved, "package.json"), "utf8"));

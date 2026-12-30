@@ -4,6 +4,9 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>DevBridge</title>
+<link rel="stylesheet" href="/vendor/github-dark.min.css" />
+<script src="/vendor/highlight.min.js" defer></script>
+<script src="/vendor/marked.min.js" defer></script>
 <style>
   :root {
     color-scheme: dark;
@@ -78,11 +81,57 @@
   .stat.add { width:44px; text-align:right; color:#56d47C; } .stat.del { width:36px; text-align:right; color:#F08080; } .stat.bin { width:80px; text-align:right; color:var(--mut); }
   .st-created { color:var(--ok); } .st-modified { color:var(--warn); } .st-deleted { color:var(--bad); }
   /* ---------- center ---------- */
-  .center-tabs { padding:8px 16px 0; }
+  .center-tabs { padding:8px 16px 0; display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap; }
+  .center-tabs .spacer { flex:1; min-width:8px; }
+  .view-toolbar { display:flex; align-items:center; gap:6px; flex:none; }
+  .view-toolbar .btn-mini { height:22px; padding:0 8px; font-size:11px; border:1px solid var(--line); border-radius:6px; background:#0F1522; color:var(--mut); cursor:pointer; font-family:inherit; }
+  .view-toolbar .btn-mini:hover { color:var(--text); border-color:#2D3E58; }
+  .view-toolbar .btn-mini.active { background:var(--acc-bg); border-color:var(--acc); color:var(--text); }
   .path-bar { display:flex; align-items:center; gap:8px; margin:8px 16px; height:28px; padding:0 10px; border:1px solid var(--line); border-radius:6px; background:#0E1420; min-width:0; }
   #pathLabel { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; color:var(--text); }
   #pathMeta { flex:none; font-size:10px; color:var(--faint); font-family:Consolas,monospace; }
   .diff-pane { flex:1; min-height:0; overflow:auto; background:var(--bg); font:11px/1.6 Consolas,"Cascadia Mono",monospace; padding:0 0 12px; }
+  .view-pane { flex:1; min-height:0; min-width:0; overflow:auto; background:var(--bg); padding:0; }
+  .code-view { display:flex; align-items:stretch; min-width:100%; width:max-content; font:12px/1.6 Consolas,"Cascadia Mono","Courier New",monospace; tab-size:2; padding:8px 0 20px; }
+  .code-gutter { flex:none; min-width:44px; padding:0 10px 0 8px; text-align:right; color:var(--faint); user-select:none; border-right:1px solid var(--line-soft); background:#0B1018; }
+  .code-gutter > span { display:block; height:1.6em; font-size:11px; line-height:1.6em; }
+  .code-content { flex:1; min-width:0; margin:0; padding:0 16px; background:transparent !important; color:var(--text); white-space:pre; font:inherit; line-height:1.6em; overflow:visible; }
+  .code-content code { background:transparent !important; padding:0 !important; font:inherit; }
+  .code-warn { padding:6px 14px; font-size:11px; color:var(--warn); background:#1E1A0E; border-bottom:1px solid var(--line); }
+  /* Markdown preview */
+  .md-view { max-width:900px; margin:0 auto; padding:20px 28px 36px; color:var(--text); font:14px/1.65 Inter,system-ui,"Segoe UI",sans-serif; overflow-wrap:break-word; }
+  .md-view h1, .md-view h2, .md-view h3, .md-view h4 { color:#F0F6FC; margin:1.3em 0 0.5em; line-height:1.3; font-weight:650; }
+  .md-view h1 { font-size:1.7em; padding-bottom:0.3em; border-bottom:1px solid var(--line); margin-top:0.2em; }
+  .md-view h2 { font-size:1.35em; padding-bottom:0.25em; border-bottom:1px solid var(--line-soft); }
+  .md-view h3 { font-size:1.12em; }
+  .md-view p { margin:0.75em 0; }
+  .md-view a { color:#58A6FF; text-decoration:none; }
+  .md-view a:hover { text-decoration:underline; }
+  .md-view ul, .md-view ol { margin:0.6em 0; padding-left:1.7em; }
+  .md-view li { margin:0.25em 0; }
+  .md-view blockquote { margin:0.9em 0; padding:4px 14px; border-left:3px solid #3B4E6B; color:var(--mut); background:#0F1522; border-radius:0 6px 6px 0; }
+  .md-view code { font:12px/1.5 Consolas,"Cascadia Mono",monospace; background:#161E2E; color:#E6EDF3; padding:2px 6px; border-radius:4px; border:1px solid var(--line-soft); }
+  .md-view pre { margin:0.9em 0; padding:12px 14px; background:#0D131F; border:1px solid var(--line); border-radius:8px; overflow:auto; }
+  .md-view pre code { background:transparent !important; border:0; padding:0; font-size:12px; line-height:1.55; }
+  .md-view table { border-collapse:collapse; margin:1em 0; width:100%; display:block; overflow-x:auto; }
+  .md-view th, .md-view td { border:1px solid var(--line); padding:6px 10px; text-align:left; font-size:13px; }
+  .md-view th { background:#111927; font-weight:600; color:#F0F6FC; }
+  .md-view hr { border:0; border-top:1px solid var(--line); margin:1.4em 0; }
+  .md-view img { max-width:100%; height:auto; border-radius:6px; border:1px solid var(--line); background:#0E1420; }
+  /* Media view */
+  .media-stage { display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100%; padding:20px; gap:14px; }
+  .media-checker { display:inline-flex; align-items:center; justify-content:center; max-width:100%; border:1px solid var(--line); border-radius:8px; padding:10px; background-color:#111827; background-image:linear-gradient(45deg,#192233 25%,transparent 25%),linear-gradient(-45deg,#192233 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#192233 75%),linear-gradient(-45deg,transparent 75%,#192233 75%); background-size:16px 16px; background-position:0 0,0 8px,8px -8px,-8px 0; overflow:auto; }
+  .media-checker img { display:block; max-width:100%; max-height:62vh; object-fit:contain; border-radius:4px; }
+  .media-checker.actual { max-width:none; }
+  .media-checker.actual img { max-width:none; max-height:none; }
+  .media-card { display:flex; flex-direction:column; gap:12px; width:min(100%, 560px); padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--card); }
+  .media-card-title { font-size:13px; font-weight:600; color:var(--text); word-break:break-word; }
+  .media-card-meta { font-size:11px; color:var(--mut); font-family:Consolas,monospace; }
+  .media-card audio { width:100%; }
+  .media-video-wrap { display:flex; flex-direction:column; align-items:center; gap:10px; width:100%; max-width:960px; }
+  .media-video-wrap video { max-width:100%; max-height:65vh; border-radius:8px; border:1px solid var(--line); background:#000; }
+  .media-pdf { width:100%; height:100%; min-height:480px; border:0; background:#141A24; }
+  .media-caption { font-size:11px; color:var(--mut); font-family:Consolas,monospace; text-align:center; }
   .diff-row { display:flex; min-height:20px; align-items:stretch; }
   .diff-row .n { flex:none; width:28px; padding-right:4px; text-align:right; color:var(--faint); font-size:10px; line-height:20px; user-select:none; }
   .diff-row .code { flex:1; min-width:0; padding:1px 10px; white-space:pre-wrap; word-break:break-word; line-height:18px; }
@@ -250,8 +299,8 @@
   .input-row { display:flex; gap:8px; }
   .input-row input { flex:1; min-width:0; height:40px; background:#0E1420; border:1px solid var(--line); border-radius:8px; color:var(--text); padding:0 12px; font:12px Consolas,monospace; outline:none; }
   .input-row .btn { flex:none; height:40px; min-width:72px; }
-  .tunnel-options { display:flex; gap:12px; }
-  .option { flex:1; text-align:left; background:#0E1420; border:1px solid var(--line); border-radius:8px; color:var(--text); padding:10px 12px; font:inherit; font-size:12px; cursor:pointer; }
+  .tunnel-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .option { min-width:0; text-align:left; background:#0E1420; border:1px solid var(--line); border-radius:8px; color:var(--text); padding:10px 12px; font:inherit; font-size:12px; cursor:pointer; }
   .option small { color:var(--mut); font-size:10px; }
   .option.active { background:var(--acc-bg); border-color:var(--acc); }
   .url-row { display:flex; align-items:center; gap:8px; height:36px; background:#0E1420; border-radius:8px; padding:0 10px; margin-top:12px; min-width:0; }
@@ -354,7 +403,15 @@
 
   <section class="center-panel">
     <div class="tabs center-tabs">
-      <button id="tabDiff" class="tab active">Diff</button>
+      <button id="tabDiff" class="tab active" type="button">Diff</button>
+      <button id="tabView" class="tab" type="button">View</button>
+      <span class="spacer"></span>
+      <div id="viewToolbar" class="view-toolbar" hidden>
+        <button id="mdPreviewBtn" class="btn-mini active" type="button" hidden>Preview</button>
+        <button id="mdSourceBtn" class="btn-mini" type="button" hidden>Source</button>
+        <button id="imgZoomBtn" class="btn-mini" type="button" hidden>100%</button>
+        <button id="copyFileBtn" class="btn-mini" type="button" hidden>Salin</button>
+      </div>
     </div>
     <div class="path-bar">
       <span id="pathLabel">Belum ada file dipilih</span>
@@ -362,6 +419,7 @@
       <span id="pathMeta">HEAD → working</span>
     </div>
     <div id="diffPane" class="diff-pane"><div class="diff-empty">Pilih file pada daftar Perubahan di kiri untuk melihat diff-nya.</div></div>
+    <div id="viewPane" class="view-pane" hidden><div class="diff-empty">Pilih file pada daftar Perubahan di kiri untuk melihat isinya.</div></div>
   </section>
 
   <aside class="right-panel">
@@ -627,7 +685,8 @@
         <div class="step-title">2 · Tunnel publik</div>
         <div class="tunnel-options">
           <button type="button" class="option" data-tunnel="quick">Quick Tunnel<br><small>URL acak tiap start</small></button>
-          <button type="button" class="option" data-tunnel="named">Named Tunnel<br><small>URL tetap</small></button>
+          <button type="button" class="option" data-tunnel="named">Named Tunnel<br><small>URL tetap (Cloudflare)</small></button>
+          <button type="button" class="option" data-tunnel="tailscale">Tailscale Funnel<br><small>URL tetap (*.ts.net)</small></button>
           <button type="button" class="option" data-tunnel="off">Off<br><small>Hanya lokal 127.0.0.1</small></button>
         </div>
         <div id="namedFields" hidden style="flex-direction:column;gap:8px;margin-top:10px">
@@ -635,7 +694,10 @@
             <input id="tunnelName" class="mono" placeholder="nama tunnel (devbridge)" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
             <input id="tunnelHost" class="mono" placeholder="mcp.domainmu.com" style="flex:1;min-width:0;height:36px;background:#0E1420;border:1px solid var(--line);border-radius:8px;color:var(--text);padding:0 10px;font:11px Consolas,monospace;outline:none" />
           </div>
-          <div class="muted small">Named Tunnel membutuhkan <code>~/.cloudflared/cert.pem</code> (jalankan <code>cloudflared tunnel login</code>). Tanpa cert.pem, pilih <b>Quick Tunnel</b>.</div>
+          <div class="muted small">Named Tunnel membutuhkan <code>~/.cloudflared/cert.pem</code> (jalankan <code>cloudflared tunnel login</code>). Tanpa cert.pem, pilih <b>Quick Tunnel</b> atau <b>Tailscale Funnel</b>.</div>
+        </div>
+        <div id="tailscaleFields" hidden class="muted small" style="margin-top:10px;line-height:1.5">
+          Tailscale Funnel menjalankan <code>tailscale funnel &lt;port&gt;</code> dengan URL HTTPS tetap <code>*.ts.net</code> (tanpa domain sendiri &amp; tanpa halaman peringatan). Pastikan Tailscale sudah ter-install, login, dan Funnel aktif di tailnet Anda.
         </div>
         <div class="url-row">
           <span class="dot" id="connectDot"></span>
@@ -697,11 +759,19 @@
 
 <dialog id="removeProjectDlg">
   <h3>Hapus project dari registry</h3>
-  <p class="muted small" style="margin:0 0 10px">Pilih project yang ingin dihapus tanpa perlu mengganti project aktif. File project di disk TIDAK dihapus.</p>
+  <p class="muted small" style="margin:0 0 10px">Pilih satu atau beberapa project yang ingin dihapus tanpa perlu mengganti project aktif. File project di disk TIDAK dihapus.</p>
+  <div id="removeProjectToolbar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px">
+    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none">
+      <input type="checkbox" id="removeProjectSelectAll" />
+      <span>Pilih semua</span>
+    </label>
+    <span id="removeProjectCount" class="muted small">0 dipilih</span>
+  </div>
   <div id="removeProjectList" style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;margin-bottom:10px"></div>
   <div id="removeProjectMsg" class="small" style="margin-top:6px;color:var(--bad-t)" hidden></div>
   <div class="btn-row" style="margin-top:14px;justify-content:flex-end">
     <button type="button" id="removeProjectCancel" class="btn">Tutup</button>
+    <button type="button" id="removeProjectSelected" class="btn danger" disabled>Hapus terpilih</button>
   </div>
 </dialog>
 
@@ -938,16 +1008,318 @@ function renderDiff(text) {
 }
 let chgTimer = null;
 function scheduleChanges() { clearTimeout(chgTimer); chgTimer = setTimeout(loadChanges, 350); }
+let centerMode = "diff"; // "diff" | "view"
+let autoMediaView = false;
+let mdSubMode = "preview"; // "preview" | "source"
+let imgActualSize = false;
+let currentViewRawText = "";
+let lastSelectedEntry = null;
+const MAX_HIGHLIGHT_BYTES = 200_000;
+
+function fileExtOf(p) {
+  const base = String(p || "").split(/[\\/]/).pop() || "";
+  const idx = base.lastIndexOf(".");
+  return idx >= 0 ? base.slice(idx + 1).toLowerCase() : "";
+}
+function isMarkdownPath(p) {
+  const ext = fileExtOf(p);
+  return ext === "md" || ext === "markdown" || ext === "mdx";
+}
+function rawFileUrl(p, bust) {
+  return "/api/file/raw?path=" + encodeURIComponent(p) + (bust ? "&v=" + encodeURIComponent(bust) : "");
+}
+function classifyMedia(p, mime) {
+  const m = String(mime || "").toLowerCase();
+  const ext = fileExtOf(p);
+  if (m.startsWith("image/") || ["png","jpg","jpeg","gif","webp","avif","svg","ico"].includes(ext)) return "image";
+  if (m.startsWith("audio/") || ["mp3","wav","ogg","m4a","flac","aac"].includes(ext)) return "audio";
+  if (m.startsWith("video/") || ["mp4","mov","webm","mkv","avi"].includes(ext)) return "video";
+  if (m === "application/pdf" || ext === "pdf") return "pdf";
+  return null;
+}
+function hljsLangForPath(p) {
+  const map = {
+    ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
+    js: "javascript", jsx: "javascript", mjs: "javascript", cjs: "javascript",
+    json: "json", md: "markdown", markdown: "markdown", mdx: "markdown",
+    html: "xml", htm: "xml", xml: "xml", svg: "xml",
+    css: "css", scss: "scss", less: "less",
+    py: "python", rb: "ruby", go: "go", rs: "rust", java: "java", kt: "kotlin",
+    c: "c", h: "c", cpp: "cpp", cc: "cpp", cs: "csharp", php: "php", swift: "swift",
+    sql: "sql", sh: "bash", bash: "bash", zsh: "bash", ps1: "powershell", bat: "dos",
+    yml: "yaml", yaml: "yaml", toml: "ini", ini: "ini", cfg: "ini", env: "bash",
+    dockerfile: "dockerfile", makefile: "makefile",
+  };
+  const base = String(p || "").split(/[\\/]/).pop()?.toLowerCase() || "";
+  if (map[base]) return map[base];
+  return map[fileExtOf(p)] || null;
+}
+function safeHref(raw, basePath, allowRelativeRaw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^https?:\/\//i.test(s) || /^mailto:/i.test(s)) return s;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return ""; // block javascript:, vbscript:, data:
+  if (s.startsWith("//")) return "";
+  if (allowRelativeRaw && basePath) {
+    if (s.startsWith("#")) return s;
+    const clean = s.split("#")[0].split("?")[0];
+    const dirParts = String(basePath).split("/").slice(0, -1);
+    for (const seg of clean.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") dirParts.pop();
+      else dirParts.push(seg);
+    }
+    return rawFileUrl(dirParts.join("/"));
+  }
+  return s;
+}
+function updateViewToolbar(opts = {}) {
+  const tb = $("#viewToolbar");
+  const mdPrev = $("#mdPreviewBtn");
+  const mdSrc = $("#mdSourceBtn");
+  const zoom = $("#imgZoomBtn");
+  const copyBtn = $("#copyFileBtn");
+  const isView = centerMode === "view";
+  if (mdPrev) { mdPrev.hidden = !(isView && opts.md); mdPrev.classList.toggle("active", mdSubMode === "preview"); }
+  if (mdSrc) { mdSrc.hidden = !(isView && opts.md); mdSrc.classList.toggle("active", mdSubMode === "source"); }
+  if (zoom) { zoom.hidden = !(isView && opts.image); zoom.classList.toggle("active", imgActualSize); zoom.textContent = imgActualSize ? "Fit" : "100%"; }
+  if (copyBtn) { copyBtn.hidden = !(isView && opts.copy); }
+  if (tb) tb.hidden = !(isView && (opts.md || opts.image || opts.copy));
+}
+function syncCenterTabs() {
+  const tDiff = $("#tabDiff");
+  const tView = $("#tabView");
+  const dPane = $("#diffPane");
+  const vPane = $("#viewPane");
+  if (tDiff) tDiff.classList.toggle("active", centerMode === "diff");
+  if (tView) tView.classList.toggle("active", centerMode === "view");
+  if (dPane) dPane.hidden = centerMode !== "diff";
+  if (vPane) vPane.hidden = centerMode !== "view";
+  if (centerMode === "diff") {
+    $("#pathMeta").textContent = "HEAD → working";
+    updateViewToolbar({});
+  }
+}
+function setCenterMode(mode, isAuto = false) {
+  centerMode = mode === "view" ? "view" : "diff";
+  autoMediaView = isAuto && centerMode === "view";
+  syncCenterTabs();
+  if (!selectedPath) return;
+  if (centerMode === "diff") {
+    loadDiff(selectedPath);
+  } else {
+    loadView(selectedPath);
+  }
+}
+function renderCodeView(pane, content, filePath, metaOpts = {}) {
+  pane.innerHTML = "";
+  currentViewRawText = content;
+  const tooBig = content.length > MAX_HIGHLIGHT_BYTES;
+  if (tooBig || metaOpts.truncated) {
+    const warn = document.createElement("div");
+    warn.className = "code-warn";
+    warn.textContent = metaOpts.truncated
+      ? "File terlalu besar — tampilan dipotong oleh server."
+      : "File > 200 KB — syntax highlighting dinonaktifkan agar UI tetap ringan.";
+    pane.appendChild(warn);
+  }
+  const lines = content.split("\n");
+  const wrap = document.createElement("div");
+  wrap.className = "code-view";
+  const gutter = document.createElement("div");
+  gutter.className = "code-gutter";
+  const gFrag = document.createDocumentFragment();
+  for (let i = 1; i <= lines.length; i++) {
+    const s = document.createElement("span");
+    s.textContent = String(i);
+    gFrag.appendChild(s);
+  }
+  gutter.appendChild(gFrag);
+  const pre = document.createElement("pre");
+  pre.className = "code-content";
+  const code = document.createElement("code");
+  const lang = hljsLangForPath(filePath);
+  if (!tooBig && window.hljs) {
+    try {
+      const res = lang && window.hljs.getLanguage(lang)
+        ? window.hljs.highlight(content, { language: lang, ignoreIllegals: true })
+        : window.hljs.highlightAuto(content);
+      code.className = "hljs" + (res.language ? " language-" + res.language : "");
+      code.innerHTML = res.value;
+    } catch {
+      code.textContent = content;
+    }
+  } else {
+    code.textContent = content;
+  }
+  pre.appendChild(code);
+  wrap.append(gutter, pre);
+  pane.appendChild(wrap);
+  const metaParts = [];
+  if (lang) metaParts.push(lang);
+  metaParts.push(lines.length + " baris");
+  $("#pathMeta").textContent = metaParts.join(" · ");
+  updateViewToolbar({ md: isMarkdownPath(filePath), copy: true });
+}
+function renderMarkdownView(pane, content, filePath) {
+  currentViewRawText = content;
+  if (mdSubMode === "source" || !window.marked) {
+    renderCodeView(pane, content, filePath);
+    return;
+  }
+  const renderer = new window.marked.Renderer();
+  renderer.html = (tok) => esc(typeof tok === "string" ? tok : (tok?.raw ?? tok?.text ?? ""));
+  renderer.link = function(tok) {
+    const href = safeHref(tok.href, filePath, false);
+    const label = this.parser.parseInline(tok.tokens || []);
+    if (!href) return label;
+    const isExt = /^https?:\/\//i.test(href);
+    return `<a href="${esc(href)}"${isExt ? ' target="_blank" rel="noopener noreferrer"' : ""}>${label}</a>`;
+  };
+  renderer.image = (tok) => {
+    const src = safeHref(tok.href, filePath, true);
+    if (!src) return esc(tok.text || "");
+    return `<img src="${esc(src)}" alt="${esc(tok.text || "")}" loading="lazy" />`;
+  };
+  renderer.code = (tok) => {
+    const codeText = String(tok.text || "");
+    const lang = String(tok.lang || "").trim().split(/\s+/)[0];
+    let html = esc(codeText);
+    if (window.hljs && codeText.length <= MAX_HIGHLIGHT_BYTES) {
+      try {
+        html = lang && window.hljs.getLanguage(lang)
+          ? window.hljs.highlight(codeText, { language: lang, ignoreIllegals: true }).value
+          : window.hljs.highlightAuto(codeText).value;
+      } catch { /* fallback esc */ }
+    }
+    return `<pre><code class="hljs${lang ? " language-" + esc(lang) : ""}">${html}</code></pre>`;
+  };
+  let rendered = "";
+  try {
+    rendered = window.marked.parse(content, { gfm: true, breaks: false, renderer });
+  } catch {
+    renderCodeView(pane, content, filePath);
+    return;
+  }
+  pane.innerHTML = `<article class="md-view">${rendered}</article>`;
+  $("#pathMeta").textContent = "markdown · preview";
+  updateViewToolbar({ md: true, copy: true });
+}
+function renderMediaView(pane, p, mime, kind) {
+  currentViewRawText = "";
+  const url = rawFileUrl(p, String(Date.now()));
+  const baseName = String(p).split(/[\\/]/).pop() || p;
+  if (kind === "image") {
+    pane.innerHTML = `
+      <div class="media-stage">
+        <div id="mediaImgWrap" class="media-checker${imgActualSize ? " actual" : ""}">
+          <img id="mediaImgEl" src="${esc(url)}" alt="${esc(baseName)}" />
+        </div>
+        <div id="mediaImgMeta" class="media-caption">${esc(mime || "image")}</div>
+      </div>`;
+    const img = $("#mediaImgEl");
+    if (img) {
+      img.onload = () => {
+        const cap = $("#mediaImgMeta");
+        if (cap) cap.textContent = `${img.naturalWidth} × ${img.naturalHeight} px · ${mime || "image"}`;
+      };
+      img.onerror = () => { pane.innerHTML = `<div class="diff-empty">Gagal memuat gambar: ${esc(p)}</div>`; };
+    }
+    $("#pathMeta").textContent = mime || "image";
+    updateViewToolbar({ image: true });
+    return;
+  }
+  if (kind === "audio") {
+    pane.innerHTML = `
+      <div class="media-stage">
+        <div class="media-card">
+          <div class="media-card-title">${esc(baseName)}</div>
+          <audio controls preload="metadata" src="${esc(url)}"></audio>
+          <div class="media-card-meta">${esc(mime || "audio")}</div>
+        </div>
+      </div>`;
+    $("#pathMeta").textContent = mime || "audio";
+    updateViewToolbar({});
+    return;
+  }
+  if (kind === "video") {
+    pane.innerHTML = `
+      <div class="media-stage">
+        <div class="media-video-wrap">
+          <video controls preload="metadata" src="${esc(url)}"></video>
+          <div class="media-caption">${esc(baseName)} · ${esc(mime || "video")}</div>
+        </div>
+      </div>`;
+    $("#pathMeta").textContent = mime || "video";
+    updateViewToolbar({});
+    return;
+  }
+  if (kind === "pdf") {
+    pane.innerHTML = `<iframe class="media-pdf" src="${esc(url)}" title="${esc(baseName)}"></iframe>`;
+    $("#pathMeta").textContent = "application/pdf";
+    updateViewToolbar({});
+    return;
+  }
+  pane.innerHTML = `<div class="diff-empty">Format biner tidak didukung untuk pratinjau langsung (${esc(mime || "unknown")}).</div>`;
+  $("#pathMeta").textContent = mime || "binary";
+  updateViewToolbar({});
+}
+async function loadView(p, opts = {}) {
+  const pane = $("#viewPane");
+  if (!pane) return;
+  if (lastSelectedEntry && lastSelectedEntry.path === p && lastSelectedEntry.kind === "deleted") {
+    pane.innerHTML = `<div class="diff-empty">File ini sudah dihapus di working directory. Gunakan tab <b>Diff</b> untuk melihat perubahan.</div>`;
+    $("#pathMeta").textContent = "deleted";
+    updateViewToolbar({});
+    return;
+  }
+  const mediaKind = classifyMedia(p, opts.mime);
+  if (mediaKind) {
+    renderMediaView(pane, p, opts.mime, mediaKind);
+    return;
+  }
+  try {
+    const f = await api("/api/file?path=" + encodeURIComponent(p));
+    const sig = JSON.stringify({ p, v: f.version, mdSubMode, mode: "view" });
+    if (opts.preserveScroll && !shouldRender(pane, sig)) return;
+    renderSigs.set(pane, sig);
+    const apply = () => {
+      if (isMarkdownPath(p)) renderMarkdownView(pane, f.content ?? "", p);
+      else renderCodeView(pane, f.content ?? "", p, { truncated: f.truncated });
+    };
+    if (opts.preserveScroll) preserveUiState(pane, apply);
+    else { apply(); pane.scrollTop = 0; pane.scrollLeft = 0; }
+  } catch (e) {
+    const code = e?.error || e?.code || "";
+    if (code === "NOT_TEXT") {
+      renderMediaView(pane, p, opts.mime || "application/octet-stream", classifyMedia(p, opts.mime));
+      return;
+    }
+    pane.innerHTML = `<div class="diff-empty">Gagal memuat isi file: ${esc(e?.message || JSON.stringify(e))}</div>`;
+    updateViewToolbar({});
+  }
+}
 async function loadDiff(p, opts = {}) {
   try {
     const pane = $("#diffPane");
     const d = await api("/api/changes/diff?path=" + encodeURIComponent(p));
+    if (opts.autoMedia && d.binary && classifyMedia(p, d.mime)) {
+      centerMode = "view";
+      autoMediaView = true;
+      syncCenterTabs();
+      loadView(p, { mime: d.mime });
+      return;
+    }
     const sig = JSON.stringify({ p, unavailable: d.unavailable, binary: d.binary, diff: d.diff });
     if (opts.preserveScroll && !shouldRender(pane, sig)) return;
     renderSigs.set(pane, sig);
     const apply = () => {
       if (d.unavailable) { pane.innerHTML = `<div class="diff-empty">${esc(d.unavailable)}</div>`; return; }
-      if (d.binary) { pane.innerHTML = `<div class="diff-empty">File biner berubah — tidak ada diff teks.</div>`; return; }
+      if (d.binary) {
+        const mk = classifyMedia(p, d.mime);
+        pane.innerHTML = `<div class="diff-empty">File biner berubah — tidak ada diff teks.${mk ? ' Klik tab <b>View</b> untuk melihat pratinjau.' : ''}</div>`;
+        return;
+      }
       if (!d.diff) { pane.innerHTML = `<div class="diff-empty">(tidak ada perbedaan teks)</div>`; return; }
       renderDiff(d.diff);
     };
@@ -959,10 +1331,40 @@ async function loadDiff(p, opts = {}) {
 }
 function selectChange(entry) {
   selectedPath = entry.path;
+  lastSelectedEntry = entry;
+  imgActualSize = false;
   $("#pathLabel").textContent = entry.path;
   document.querySelectorAll(".chg-row").forEach((r) => r.classList.toggle("sel", r.dataset.path === entry.path));
-  loadDiff(entry.path);
+  const mk = entry.binary ? classifyMedia(entry.path) : null;
+  if (mk && entry.kind !== "deleted") {
+    setCenterMode("view", true);
+    return;
+  }
+  if (autoMediaView && !mk) {
+    autoMediaView = false;
+    centerMode = "diff";
+  }
+  syncCenterTabs();
+  if (centerMode === "view") loadView(entry.path);
+  else loadDiff(entry.path, { autoMedia: entry.kind !== "deleted" });
 }
+$("#tabDiff")?.addEventListener("click", () => setCenterMode("diff"));
+$("#tabView")?.addEventListener("click", () => setCenterMode("view"));
+$("#mdPreviewBtn")?.addEventListener("click", () => { mdSubMode = "preview"; if (selectedPath) loadView(selectedPath); });
+$("#mdSourceBtn")?.addEventListener("click", () => { mdSubMode = "source"; if (selectedPath) loadView(selectedPath); });
+$("#imgZoomBtn")?.addEventListener("click", () => {
+  imgActualSize = !imgActualSize;
+  const wrap = $("#mediaImgWrap");
+  if (wrap) wrap.classList.toggle("actual", imgActualSize);
+  updateViewToolbar({ image: true });
+});
+$("#copyFileBtn")?.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(currentViewRawText || "");
+    const btn = $("#copyFileBtn");
+    if (btn) { const old = btn.textContent; btn.textContent = "Disalin"; setTimeout(() => { btn.textContent = old; }, 1200); }
+  } catch { /* ignore */ }
+});
 
 /* ---------------- right: connection / approvals / agent / activity ---------------- */
 let apprPendingN = 0, oauthPendingN = 0, dynClientN = 0;
@@ -2331,7 +2733,7 @@ $("#autoScroll").addEventListener("change", (e) => { autoScroll = e.target.check
 let connectPlatform = "claude";
 let connectTunnelMode = "off";
 function setConnectTunnelMode(mode) {
-  connectTunnelMode = ["quick", "named", "off"].includes(mode) ? mode : "off";
+  connectTunnelMode = ["quick", "named", "tailscale", "off"].includes(mode) ? mode : "off";
   document.querySelectorAll(".tunnel-options .option").forEach((o) => {
     o.classList.toggle("active", o.dataset.tunnel === connectTunnelMode);
   });
@@ -2340,6 +2742,10 @@ function setConnectTunnelMode(mode) {
     const show = connectTunnelMode === "named";
     nf.hidden = !show;
     nf.style.display = show ? "flex" : "none";
+  }
+  const tf = $("#tailscaleFields");
+  if (tf) {
+    tf.hidden = connectTunnelMode !== "tailscale";
   }
   const applyBtn = $("#connectTunnelApply");
   if (applyBtn) {
@@ -2637,10 +3043,57 @@ function confirmRemoveProject(target) {
     },
   });
 }
+function confirmRemoveProjects(targets) {
+  const list = Array.isArray(targets) ? targets.filter(Boolean) : [];
+  if (!list.length) return;
+  if (list.length === 1) { confirmRemoveProject(list[0]); return; }
+  const totalJobs = list.reduce((sum, p) => sum + (Number(p.runningJobs) || 0), 0);
+  const preview = list.slice(0, 6).map((p) => `• ${p.name} (${p.root})`);
+  if (list.length > 6) preview.push(`• ...dan ${list.length - 6} project lainnya`);
+  openModal({
+    icon: "!",
+    title: `Hapus ${list.length} project dari registry?`,
+    sub: `${list.length} project dipilih untuk dihapus`,
+    bullets: [
+      ...preview,
+      "Hanya menghapus pendaftaran di DevBridge & assignment agent.",
+      "File project di disk TIDAK dihapus.",
+      ...(totalJobs > 0 ? [`Perhatian: ada ${totalJobs} job aktif di project terpilih.`] : []),
+    ],
+    okText: `Hapus ${list.length} project`,
+    okClass: "btn danger",
+    onConfirm: async () => {
+      const ordered = [...list].sort((a, b) => Number(!!a.uiSelected) - Number(!!b.uiSelected));
+      const errors = [];
+      let touchedActive = false;
+      for (const target of ordered) {
+        try {
+          await api("/api/projects/" + encodeURIComponent(target.id), { method: "DELETE" });
+          if (target.uiSelected) touchedActive = true;
+        } catch (e) {
+          errors.push(`${target.name}: ${String(e?.message || e?.error || e)}`);
+        }
+      }
+      await loadProjects();
+      await loadAgents();
+      if (touchedActive) {
+        await loadProject();
+        await loadChanges();
+        await refreshSide();
+      }
+      if (errors.length) {
+        openNotice("Sebagian project gagal dihapus", errors.join("\n"));
+      }
+    },
+  });
+}
 async function openRemoveProjectModal() {
   const dlg = $("#removeProjectDlg");
   const list = $("#removeProjectList");
   const msg = $("#removeProjectMsg");
+  const selectAll = $("#removeProjectSelectAll");
+  const countEl = $("#removeProjectCount");
+  const deleteSelBtn = $("#removeProjectSelected");
   if (!dlg || !list) return;
   msg.hidden = true;
   msg.textContent = "";
@@ -2648,6 +3101,7 @@ async function openRemoveProjectModal() {
   const canDelete = projectsCache.length > 1;
   list.innerHTML = projectsCache.map((p) => `
     <div style="display:flex;align-items:center;gap:8px;font-size:12px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#0F1522">
+      <input type="checkbox" class="rm-proj-chk" data-rm-check="${esc(p.id)}" ${canDelete ? "" : "disabled"} style="flex:none;cursor:pointer" aria-label="Pilih ${esc(p.name)}" />
       <div style="flex:1;min-width:0">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <b>${esc(p.name)}</b>
@@ -2658,6 +3112,64 @@ async function openRemoveProjectModal() {
       </div>
       <button type="button" class="btn sm danger" data-rm-project="${esc(p.id)}" ${canDelete ? "" : "disabled"}>Hapus</button>
     </div>`).join("") || '<div class="empty">Belum ada project terdaftar.</div>';
+  const getChecks = () => [...list.querySelectorAll("[data-rm-check]")];
+  const syncSelection = () => {
+    const checks = getChecks();
+    const selectedCount = checks.filter((c) => c.checked).length;
+    const tooMany = canDelete && selectedCount >= projectsCache.length;
+    if (countEl) countEl.textContent = `${selectedCount} dipilih`;
+    if (deleteSelBtn) {
+      deleteSelBtn.disabled = !canDelete || selectedCount === 0 || tooMany;
+      deleteSelBtn.textContent = selectedCount > 0 ? `Hapus terpilih (${selectedCount})` : "Hapus terpilih";
+    }
+    if (selectAll) {
+      const eligible = checks.filter((c) => {
+        const proj = projectsCache.find((x) => x.id === c.dataset.rmCheck);
+        return proj && !proj.uiSelected;
+      });
+      const pool = eligible.length ? eligible : checks.slice(1);
+      selectAll.disabled = !canDelete;
+      selectAll.checked = pool.length > 0 && pool.every((c) => c.checked);
+      selectAll.indeterminate = !selectAll.checked && selectedCount > 0;
+    }
+    if (!canDelete) {
+      msg.textContent = "Project terakhir tidak dapat dihapus. Tambahkan project lain terlebih dahulu.";
+      msg.hidden = false;
+    } else if (tooMany) {
+      msg.textContent = "Minimal 1 project harus tersisa di registry.";
+      msg.hidden = false;
+    } else {
+      msg.textContent = "";
+      msg.hidden = true;
+    }
+  };
+  if (selectAll) {
+    selectAll.checked = false;
+    selectAll.indeterminate = false;
+    selectAll.onchange = () => {
+      const checks = getChecks();
+      const targetState = selectAll.checked;
+      let kept = false;
+      for (const c of checks) {
+        if (!targetState) { c.checked = false; continue; }
+        const proj = projectsCache.find((x) => x.id === c.dataset.rmCheck);
+        if (!kept && proj?.uiSelected) { c.checked = false; kept = true; continue; }
+        c.checked = true;
+      }
+      if (targetState && !kept && checks.length > 0) checks[0].checked = false;
+      syncSelection();
+    };
+  }
+  getChecks().forEach((c) => { c.addEventListener("change", syncSelection); });
+  if (deleteSelBtn) {
+    deleteSelBtn.onclick = () => {
+      const ids = getChecks().filter((c) => c.checked).map((c) => c.dataset.rmCheck);
+      const targets = ids.map((id) => projectsCache.find((x) => x.id === id)).filter(Boolean);
+      if (!targets.length || targets.length >= projectsCache.length) return;
+      dlg.close();
+      confirmRemoveProjects(targets);
+    };
+  }
   list.querySelectorAll("[data-rm-project]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = projectsCache.find((x) => x.id === btn.dataset.rmProject);
@@ -2666,10 +3178,7 @@ async function openRemoveProjectModal() {
       confirmRemoveProject(target);
     });
   });
-  if (!canDelete) {
-    msg.textContent = "Project terakhir tidak dapat dihapus. Tambahkan project lain terlebih dahulu.";
-    msg.hidden = false;
-  }
+  syncSelection();
   dlg.showModal();
 }
 $("#removeProjectBtn")?.addEventListener("click", () => { openRemoveProjectModal(); });
@@ -2684,7 +3193,14 @@ try {
     try { e = JSON.parse(m.data); } catch { return; }
     if (e.type === "file.changed") {
       scheduleChanges();
-      if (e.path === selectedPath) loadDiff(e.path, { preserveScroll: true });
+      if (e.path === selectedPath) {
+        if (centerMode === "view") {
+          const mk = classifyMedia(e.path);
+          if (mk !== "audio" && mk !== "video") loadView(e.path, { preserveScroll: true });
+        } else {
+          loadDiff(e.path, { preserveScroll: true });
+        }
+      }
     }
     if (e.type === "agent.status") {
       if (!selectedAgentId || !e.agentId || e.agentId === selectedAgentId) renderAgentStatus(e.status);

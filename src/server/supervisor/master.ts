@@ -6,7 +6,7 @@ import { logger } from "../util/logger.js";
 export interface MasterOptions {
   root: string;
   port: number;
-  tunnel: "quick" | "named" | "off";
+  tunnel: "quick" | "named" | "tailscale" | "off";
   tunnelName?: string;
   hostname?: string;
   launchKey: string;
@@ -50,7 +50,7 @@ export async function runMaster(opts: MasterOptions): Promise<void> {
         sendTunnel();
       }
       if (msg.type === "tunnel.start") {
-        const mode = (msg.mode === "quick" || msg.mode === "named" || msg.mode === "off") ? msg.mode : "off";
+        const mode = (msg.mode === "quick" || msg.mode === "named" || msg.mode === "tailscale" || msg.mode === "off") ? msg.mode : "off";
         tunnel.start({ mode, port: opts.port, name: msg.name || opts.tunnelName, hostname: msg.hostname || opts.hostname });
         sendTunnel();
       }

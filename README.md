@@ -266,6 +266,12 @@ node bin/devbridge.js start --root C:\path\ke\project --tunnel named --name devb
 
 DevBridge menulis `~/.cloudflared/config.yml` (ingress hanya `^/mcp`, `^/(oauth|\.well-known)/`, sisanya 404) dan menjalankan cloudflared. Contoh config: [examples/cloudflared.config.yml](examples/cloudflared.config.yml). Detail: [docs/security.md](docs/security.md).
 
+Alternatif tanpa domain sendiri (**Tailscale Funnel**): install & login Tailscale, aktifkan Funnel pada tailnet Anda, lalu pilih **Tailscale Funnel** di UI atau jalankan:
+
+```powershell
+node bin/devbridge.js start --root C:\path\ke\project --tunnel tailscale --open
+```
+
 ---
 
 ## 8. Keamanan
