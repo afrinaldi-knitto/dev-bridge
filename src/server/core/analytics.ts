@@ -446,6 +446,8 @@ export class AiMetricsStore {
     }
   }
 
+  private writeChain: Promise<void> = Promise.resolve();
+
   record(input: Omit<AiMetricEvent, "ts" | "projectId" | "projectName"> & { ts?: string }): AiMetricEvent {
     const event: AiMetricEvent = {
       ...input,
@@ -460,12 +462,13 @@ export class AiMetricsStore {
     const line = JSON.stringify(event) + "\n";
     const bytes = Buffer.byteLength(line, "utf8");
     const file = this.filePath();
-    void (async () => {
+    // Ditulis berurutan: urutan di disk menentukan urutan event bertimestamp sama.
+    this.writeChain = this.writeChain.then(async () => {
       await mkdir(path.dirname(file), { recursive: true });
       await this.rotateIfNeeded(bytes);
       await appendFile(file, line, "utf8");
       this.fileBytes += bytes;
-    })().catch(() => {});
+    }).catch(() => {});
     return event;
   }
 
