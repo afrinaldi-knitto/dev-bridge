@@ -59,3 +59,15 @@ perubahan tidak merusak project. UI lokal di `public/`, server di `src/server/`.
   di `deriveActivityLabel`.
 - Perubahan perilaku yang terlihat pengguna wajib disertai test di `test/`
   dan sinkronisasi README/docs terkait.
+
+## Standar UI/UX (saat tugas antarmuka)
+- Untuk pekerjaan UI/UX, muat skill `professor-ui-ux` dan gunakan role tersebut bila dapat diaktifkan tanpa melanggar role `always: true` yang sudah berlaku.
+- Sebelum implementasi, audit struktur UI, user flow, komponen, state, dan design language yang sudah ada. Buat Design Brief sesuai kompleksitas; perubahan kecil cukup dengan tujuan, issue, solusi, dan acceptance criteria.
+- Bedakan user problem, visual problem, interaction problem, accessibility issue, dan technical issue. Jangan menganggap perubahan CSS otomatis menyelesaikan masalah UX.
+- Untuk eksplorasi visual yang berdampak besar, pertimbangkan 2–3 arah visual yang berbeda. Pilih berdasarkan product fit, usability, aesthetics, originality, accessibility, dan maintainability; hindari dekorasi generik.
+- Jaga visual hierarchy, typography, color semantics, spacing, alignment, component states, dan motion dengan sistem yang konsisten. Gunakan design tokens bila sudah tersedia; jangan membuat sistem token besar untuk perubahan kecil.
+- Pertahankan fungsi, state, API, permission, dan keamanan. Reuse-first; jangan menambah dependency atau mengubah backend tanpa kebutuhan.
+- Gunakan semantic HTML, keyboard-accessible controls, visible focus, kontras yang memadai, responsive layouts, dan normal document flow dengan Flexbox/Grid. Hindari overlap, clipping, dan horizontal overflow yang tidak diperlukan.
+- Untuk web, gunakan WCAG 2.2 AA sebagai baseline kerja. Gabungkan automated checks dengan pemeriksaan manual; jangan mengklaim conformance tanpa bukti.
+- Inspeksi hasil render di viewport representatif dengan `inspect_ui_layout` atau alat setara. Uji interaksi serta regression area terdampak; laporkan bagian yang belum dapat diuji.
+- Berikan ringkasan keputusan desain, arah visual, trade-off, hasil inspeksi, dan skor internal berbasis bukti. Jangan mengungkap chain-of-thought privat atau mengarang hasil riset pengguna.

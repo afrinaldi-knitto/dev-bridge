@@ -226,4 +226,27 @@ describe("role", () => {
     const bad = await folder("bad", "ROLE.md", "---\nname: bad\nskills:\n- code\n---\nisi");
     await expect(addRole(bad)).rejects.toThrow("tidak terbaca");
   });
+
+  it("mendaftarkan, memasang, memuat, dan mengaktifkan professor-ui-ux", async () => {
+    await call("set_role");
+    const skillSource = path.resolve("examples/skills/professor-ui-ux");
+    const roleSource = path.resolve("examples/roles/professor-ui-ux");
+    await addSkill(skillSource);
+    await setTargets("professor-ui-ux", [started.ctx.projectId]);
+    await addRole(roleSource);
+    await setRoleAssignment("professor-ui-ux", started.ctx.projectId, true);
+
+    const info = await call("get_project_info");
+    expect(info.roles.some((entry: { name: string }) => entry.name === "professor-ui-ux")).toBe(true);
+
+    const role = await call("set_role", { name: "professor-ui-ux" });
+    expect(role.role).toBe("professor-ui-ux");
+    expect(role.requiredSkills).toEqual(["professor-ui-ux"]);
+
+    const loaded = await call("get_skill", { name: "professor-ui-ux" });
+    expect(loaded.content).toContain("Double Diamond");
+    expect(loaded.content).toContain("WCAG 2.2");
+    expect(loaded.content).toContain("Arah estetika dan kreativitas");
+    await call("set_role");
+  });
 });

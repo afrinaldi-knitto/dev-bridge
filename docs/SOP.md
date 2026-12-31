@@ -163,6 +163,22 @@ perintah review Ponytail untuk chat web adalah tool `review_changes` dan
 `audit_project` (bukti dikumpulkan server-side, penilaian tetap oleh model
 chat). Template file-nya: [`examples/skills/ponytail/`](../examples/skills/ponytail/).
 
+### Skill dan role pustaka: `professor-ui-ux`
+
+Skill `professor-ui-ux` menambahkan metode design thinking, UX heuristics,
+visual design dan aesthetic craft, accessibility WCAG 2.2, responsive design,
+design systems, frontend design engineering, creative exploration, serta
+quality review berbasis bukti. Template sumber tersedia di
+[`examples/skills/professor-ui-ux/`](../examples/skills/professor-ui-ux/).
+
+Role template tersedia di [`examples/roles/professor-ui-ux/`](../examples/roles/professor-ui-ux/).
+Role disimpan di pustaka role pemilik (`~/.devbridge/roles/`) dan skill di
+pustaka skill (`~/.devbridge/skills/`); pasang keduanya pada project yang
+membutuhkannya. Role mensyaratkan skill dengan nama yang sama. Aktifkan melalui
+`set_role` setelah dipasang dan setelah tidak ada role `always: true` lain yang
+mengunci aktivasi. Jangan menonaktifkan role always-on atau mengubah guardrail
+hanya untuk mengganti role; ikuti aturan prioritas yang sudah berlaku.
+
 ## Guardrail & kesinambungan sesi (server-side)
 
 - **Handoff sesi** — `end_task` menulis ringkasan sesi (file tersentuh, checkpoint, status verify) ke `.devbridge/handoff.json`; sesi chat berikutnya membacanya lewat `get_handoff` alih-alih orientasi ulang dari nol.

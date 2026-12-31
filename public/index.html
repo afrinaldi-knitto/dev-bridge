@@ -503,6 +503,661 @@
 @media (prefers-reduced-motion:reduce) {
   .sk-item, .sk-chev, .sk-cat-row { transition-duration:0.01ms !important; }
 }
+
+  /* ---------- Settings: Command Console Split Workspace (Vanilla CSS) ---------- */
+  #settingsPage {
+    --s-bg: #090D14;
+    --s-surface: #0F1520;
+    --s-surface-2: #141C2B;
+    --s-surface-3: #1A2436;
+    --s-border: #223047;
+    --s-border-hi: #344A6A;
+    --s-ink: #EDF3FA;
+    --s-ink-2: #C2CFE0;
+    --s-mut: #93A5BC;
+    --s-acc: #6B9BF5;
+    --s-acc-soft: rgba(107, 155, 245, 0.14);
+    --s-acc-line: rgba(107, 155, 245, 0.45);
+    --s-ok: #3FB950;
+    --s-ok-ink: #7EE787;
+    --s-ok-soft: rgba(63, 185, 80, 0.14);
+    --s-bad: #F85149;
+    --s-bad-ink: #FF8E88;
+    --s-bad-soft: rgba(248, 81, 73, 0.14);
+    --s-warn: #E3B341;
+    --s-ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --s-fast: 150ms;
+    --s-base: 240ms;
+    --s-radius: 16px;
+    min-width: 0;
+    background:
+      radial-gradient(circle at 12% 0%, rgba(107, 155, 245, 0.08), transparent 36%),
+      radial-gradient(circle at 88% 8%, rgba(63, 185, 80, 0.05), transparent 30%),
+      radial-gradient(rgba(148, 163, 184, 0.08) 1px, transparent 1px) 0 0 / 22px 22px,
+      var(--s-bg);
+  }
+  #settingsPage .settings-grid {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    width: 100%;
+    max-width: 1260px;
+    margin: 0 auto;
+    overflow: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 332px;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "hero hero"
+      "nav nav"
+      "stage rail";
+    justify-content: stretch;
+    align-content: start;
+    align-items: start;
+    gap: 18px 24px;
+    padding: 28px clamp(16px, 3.6vw, 44px) 56px;
+    scrollbar-gutter: stable;
+  }
+
+  /* Hero Header */
+  #settingsPage .settings-intro {
+    grid-area: hero;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px 24px;
+    padding: 0 2px 6px;
+    border-bottom: 1px solid rgba(34, 48, 71, 0.85);
+    animation: settings-fade-up 340ms var(--s-ease) both;
+  }
+  #settingsPage .settings-intro-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 320px;
+  }
+  #settingsPage .settings-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: #9EB9E8;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  #settingsPage .settings-kicker::before {
+    content: "";
+    width: 18px;
+    height: 2px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, var(--s-acc), #93C5FD);
+  }
+  #settingsPage .settings-intro h1 {
+    margin: 0;
+    color: var(--s-ink);
+    font-size: clamp(26px, 2.8vw, 34px);
+    line-height: 1.12;
+    letter-spacing: -0.04em;
+    font-weight: 700;
+  }
+  #settingsPage .settings-intro p {
+    margin: 0;
+    max-width: 640px;
+    color: var(--s-mut);
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  #settingsPage .settings-hero-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: 0 0 auto;
+    padding-bottom: 2px;
+  }
+  #settingsPage .settings-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 28px;
+    padding: 4px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--s-border);
+    background: var(--s-surface);
+    color: var(--s-ink-2);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  #settingsPage .settings-pill .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--s-warn);
+    box-shadow: 0 0 0 3px rgba(227, 179, 65, 0.16);
+    flex: none;
+  }
+  #settingsPage .settings-pill.is-up {
+    border-color: rgba(63, 185, 80, 0.38);
+    background: var(--s-ok-soft);
+    color: var(--s-ok-ink);
+  }
+  #settingsPage .settings-pill.is-up .status-dot {
+    background: var(--s-ok);
+    box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.2);
+  }
+  #settingsPage .settings-pill.is-bad {
+    border-color: rgba(248, 81, 73, 0.42);
+    background: var(--s-bad-soft);
+    color: var(--s-bad-ink);
+  }
+  #settingsPage .settings-pill.is-bad .status-dot {
+    background: var(--s-bad);
+    box-shadow: 0 0 0 3px rgba(248, 81, 73, 0.2);
+  }
+
+  /* Horizontal Command Tab Rail */
+  #settingsPage .snav {
+    grid-area: nav;
+    grid-column: 1 / -1;
+    position: relative;
+    top: auto;
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    background: rgba(15, 21, 32, 0.88);
+    border: 1px solid var(--s-border);
+    border-radius: 14px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    animation: settings-fade-up 340ms 50ms var(--s-ease) both;
+  }
+  #settingsPage .snav button {
+    position: relative;
+    flex: 0 0 auto;
+    width: auto;
+    min-height: 38px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 13px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--s-mut);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 560;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color var(--s-fast) ease,
+      background-color var(--s-fast) ease,
+      border-color var(--s-fast) ease,
+      transform var(--s-fast) ease;
+  }
+  #settingsPage .snav button::before { display: none; }
+  #settingsPage .snav button svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    opacity: 0.85;
+  }
+  #settingsPage .snav button:hover {
+    color: var(--s-ink);
+    background: var(--s-surface-2);
+    transform: none;
+  }
+  #settingsPage .snav button.on {
+    color: #F0F6FF;
+    background: linear-gradient(180deg, rgba(107, 155, 245, 0.2), rgba(107, 155, 245, 0.1));
+    border-color: var(--s-acc-line);
+    font-weight: 650;
+    box-shadow: inset 0 -2px 0 var(--s-acc);
+  }
+  #settingsPage .snav button.on svg { color: #9FC0FF; opacity: 1; }
+  #settingsPage .snav-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 19px;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.12);
+    color: var(--s-ink-2);
+    font-size: 10px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  #settingsPage .snav button.on .snav-badge {
+    background: rgba(107, 155, 245, 0.25);
+    color: #DCE9FF;
+  }
+  #settingsPage .snav-badge:empty { display: none; }
+
+  /* Primary Stage (Left Column) */
+  #settingsPage .settings-stage {
+    grid-area: stage;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  #settingsPage .settings-stage > .card:not(.on) { display: none; }
+  #settingsPage .settings-stage > .card.on {
+    position: relative;
+    grid-column: auto;
+    min-width: 0;
+    width: 100%;
+    margin: 0;
+    padding: 24px clamp(18px, 2.5vw, 28px);
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    background: linear-gradient(180deg, rgba(20, 28, 43, 0.92), rgba(13, 19, 29, 0.96));
+    border: 1px solid var(--s-border);
+    border-radius: var(--s-radius);
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.24);
+    animation: settings-fade-up 260ms var(--s-ease) both;
+  }
+  #settingsPage .settings-stage > .card.on::before {
+    content: "";
+    position: absolute;
+    left: 20px;
+    right: 20px;
+    top: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(107, 155, 245, 0.55), transparent);
+    pointer-events: none;
+  }
+  #settingsPage .settings-stage .card-title {
+    color: var(--s-ink);
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
+    padding-bottom: 12px;
+    border-bottom: 1px solid rgba(34, 48, 71, 0.72);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  #settingsPage .settings-stage .card-scroll { max-height: 520px; }
+
+  /* Mode Eksekusi Option Cards */
+  #settingsPage .modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin: 6px 0 4px;
+  }
+  #settingsPage .modes button {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 6px;
+    min-height: 108px;
+    padding: 14px 14px 15px;
+    text-align: left;
+    border: 1px solid var(--s-border);
+    border-radius: 12px;
+    background: var(--s-surface);
+    color: var(--s-ink);
+    font: inherit;
+    cursor: pointer;
+    transition:
+      border-color var(--s-fast) ease,
+      background-color var(--s-fast) ease,
+      box-shadow var(--s-fast) ease,
+      transform var(--s-fast) ease;
+  }
+  #settingsPage .modes button:hover {
+    border-color: var(--s-border-hi);
+    background: var(--s-surface-2);
+    transform: translateY(-1px);
+  }
+  #settingsPage .modes button.on {
+    border-color: var(--s-acc);
+    background: linear-gradient(180deg, rgba(107, 155, 245, 0.16), rgba(15, 21, 32, 0.96));
+    box-shadow: 0 0 0 1px rgba(107, 155, 245, 0.28), 0 10px 24px rgba(0, 0, 0, 0.2);
+  }
+  #settingsPage .mode-head {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  #settingsPage .mode-name {
+    font-size: 13px;
+    font-weight: 680;
+    color: var(--s-ink);
+    line-height: 1.25;
+  }
+  #settingsPage .mode-radio {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid #526887;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    transition: border-color var(--s-fast) ease, background-color var(--s-fast) ease;
+  }
+  #settingsPage .modes button.on .mode-radio {
+    border-color: var(--s-acc);
+    background: var(--s-acc);
+    box-shadow: inset 0 0 0 3px var(--s-surface);
+  }
+  #settingsPage .mode-desc {
+    font-size: 11px;
+    font-weight: 450;
+    line-height: 1.45;
+    color: var(--s-mut);
+  }
+  #settingsPage .modes button.on .mode-desc { color: var(--s-ink-2); }
+
+  /* Right Sticky Status Rail */
+  #settingsPage .settings-rail {
+    grid-area: rail;
+    position: sticky;
+    top: 16px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    animation: settings-fade-up 360ms 90ms var(--s-ease) both;
+  }
+  #settingsPage .bridge {
+    grid-column: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    padding: 18px;
+    background: linear-gradient(180deg, #121B2B, #0D1420);
+    border: 1px solid var(--s-border);
+    border-radius: var(--s-radius);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.22);
+  }
+  #settingsPage .bridge .span {
+    padding: 12px 12px 10px;
+    border-radius: 12px;
+    border: 1px solid rgba(34, 48, 71, 0.8);
+    background: rgba(9, 13, 20, 0.65);
+  }
+  #settingsPage .span svg { max-height: 68px; }
+  #settingsPage .ends {
+    margin-top: 8px;
+    color: var(--s-ink-2);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+  }
+  #settingsPage .bridge > .card {
+    background: none;
+    border: 0;
+    padding: 0;
+    gap: 10px;
+    min-width: 0;
+  }
+  #settingsPage .bridge > .card .card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--s-ink);
+    padding: 0;
+    border: 0;
+  }
+  #settingsPage .bridge .btn-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  #settingsPage .bridge .btn-row .btn {
+    padding: 0 8px;
+    min-height: 30px;
+    font-size: 11px;
+  }
+  #settingsPage .bridge details {
+    border: 1px solid rgba(34, 48, 71, 0.72);
+    border-radius: 10px;
+    padding: 8px 10px;
+    background: rgba(9, 13, 20, 0.45);
+  }
+  #settingsPage .bridge details summary {
+    cursor: pointer;
+    color: var(--s-ink-2);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  #settingsPage .bridge details[open] > :not(summary) {
+    animation: settings-disclose 180ms var(--s-ease) both;
+  }
+
+  /* Overview Mini-Map Card in Right Rail */
+  #settingsPage .settings-overview {
+    padding: 16px;
+    background: var(--s-surface);
+    border: 1px solid var(--s-border);
+    border-radius: var(--s-radius);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  #settingsPage .settings-overview-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--s-mut);
+  }
+  #settingsPage .settings-overview-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  #settingsPage .ov-tile {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    min-width: 0;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(34, 48, 71, 0.8);
+    background: var(--s-bg);
+    color: var(--s-ink-2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color var(--s-fast) ease, background-color var(--s-fast) ease, color var(--s-fast) ease;
+  }
+  #settingsPage .ov-tile:hover {
+    border-color: var(--s-border-hi);
+    background: var(--s-surface-2);
+    color: var(--s-ink);
+  }
+  #settingsPage .ov-tile.on {
+    border-color: var(--s-acc-line);
+    background: var(--s-acc-soft);
+    color: #ECF3FF;
+  }
+  #settingsPage .ov-tile-label {
+    font-size: 10px;
+    color: var(--s-mut);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    width: 100%;
+  }
+  #settingsPage .ov-tile.on .ov-tile-label { color: #B5CEF8; }
+  #settingsPage .ov-tile-val {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--s-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    width: 100%;
+  }
+
+  /* Controls & Accessibility */
+  #settingsPage .btn,
+  #settingsPage input,
+  #settingsPage select,
+  #settingsPage textarea,
+  #settingsPage summary {
+    transition:
+      color var(--s-fast) ease,
+      background-color var(--s-fast) ease,
+      border-color var(--s-fast) ease,
+      box-shadow var(--s-fast) ease,
+      transform var(--s-fast) ease;
+  }
+  #settingsPage .btn { min-height: 30px; border-radius: 8px; }
+  #settingsPage .btn:hover:not(:disabled) { transform: translateY(-1px); }
+  #settingsPage .btn:active:not(:disabled),
+  #settingsPage .modes button:active { transform: translateY(1px) scale(0.99); }
+  #settingsPage :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    border-color: var(--s-border);
+    border-radius: 8px;
+    background: var(--s-bg);
+    color: var(--s-ink);
+  }
+  #settingsPage input[type="checkbox"],
+  #settingsPage input[type="radio"] { accent-color: var(--s-acc); }
+  #settingsPage :is(button, a, summary, [role="button"], input, select, textarea):focus-visible {
+    outline: 2px solid #8AB4FF;
+    outline-offset: 2px;
+  }
+  #settingsPage details[open] > :not(summary) {
+    animation: settings-disclose 180ms var(--s-ease) both;
+  }
+  #settingsPage [role="alert"],
+  #settingsPage #testOut:not(:empty),
+  #settingsPage #executionWarning:not([hidden]) {
+    animation: settings-feedback 200ms ease-out both;
+  }
+  #skillScopePop:not([hidden]) { animation: settings-popover-in 170ms var(--s-ease, ease-out) both; }
+  #settingsPage:not([hidden]) ~ dialog[open] { animation: settings-dialog-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+  #settingsPage:not([hidden]) ~ dialog::backdrop { animation: settings-backdrop-in 170ms ease-out both; }
+
+  @keyframes settings-fade-up {
+    from { opacity: 0; transform: translate3d(0, 8px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes settings-disclose {
+    from { opacity: 0; transform: translate3d(0, -4px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes settings-feedback {
+    from { opacity: 0; transform: translate3d(0, 3px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes settings-popover-in {
+    from { opacity: 0; transform: translate3d(0, 5px, 0) scale(0.985); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes settings-dialog-in {
+    from { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.985); }
+    to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  }
+  @keyframes settings-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+
+  /* Responsive: Tablet (<= 980px) */
+  @media (max-width: 980px) {
+    #settingsPage .settings-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto auto auto;
+      grid-template-areas:
+        "hero"
+        "nav"
+        "stage"
+        "rail";
+      gap: 16px;
+      padding: 20px 18px 40px;
+    }
+    #settingsPage .settings-rail {
+      position: static;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      align-items: start;
+    }
+    #settingsPage .modes {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  /* Responsive: Compact Tablet / Large Phone (<= 680px) */
+  @media (max-width: 680px) {
+    #settingsPage .settings-rail {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #settingsPage .modes {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    #settingsPage .settings-stage > .card.on {
+      padding: 18px 15px;
+      border-radius: 13px;
+    }
+  }
+
+  /* Responsive: Mobile (<= 480px) */
+  @media (max-width: 480px) {
+    #settingsPage .settings-grid {
+      gap: 13px;
+      padding: 16px 12px 32px;
+    }
+    #settingsPage .settings-intro h1 { font-size: 24px; }
+    #settingsPage .settings-intro p { font-size: 12px; }
+    #settingsPage .snav {
+      padding: 5px;
+      border-radius: 12px;
+    }
+    #settingsPage .snav button {
+      min-height: 36px;
+      padding: 7px 11px;
+      font-size: 11px;
+    }
+    #settingsPage .bridge { padding: 14px; }
+    #settingsPage .bridge .btn-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #settingsPage .bridge .btn-row .btn:last-child { grid-column: 1 / -1; }
+    #settingsPage .settings-stage .card-title { font-size: 15px; }
+    #settingsPage .btn.sm { min-height: 30px; height: auto; padding: 5px 9px; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    #settingsPage *,
+    #settingsPage *::before,
+    #settingsPage *::after,
+    #skillScopePop,
+    #skillDlg,
+    #skillDlg::backdrop,
+    #settingsPage:not([hidden]) ~ dialog,
+    #settingsPage:not([hidden]) ~ dialog::backdrop {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
 </style>
 </head>
 <body>
@@ -4260,37 +4915,140 @@ loadAgents();
 (function buildSettings() {
   const grid = $("#settingsGrid");
   const el = (tag, cls, html = "") => { const n = document.createElement(tag); n.className = cls; n.innerHTML = html; return n; };
-  const intro = el("header", "settings-intro", '<h1>Pengaturan</h1><p>Kelola koneksi, izin agent, integrasi, dan perilaku project dari satu tempat.</p>');
+  const ICONS = {
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>',
+    plug: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v5"/></svg>',
+    sparkles: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>',
+    users: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+    cpu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></svg>',
+  };
+
+  const intro = el("header", "settings-intro",
+    '<div class="settings-intro-copy">' +
+      '<span class="settings-kicker">Konsol Konfigurasi</span>' +
+      '<h1>Pengaturan</h1>' +
+      '<p>Atur mode eksekusi, integrasi MCP, pustaka skill &amp; role, akses agent, serta pembaruan lokal dari satu ruang kerja.</p>' +
+    '</div>' +
+    '<div class="settings-hero-meta">' +
+      '<span class="settings-pill" id="settingsConnPill"><span class="status-dot" aria-hidden="true"></span><span id="settingsConnText">Memeriksa tunnel…</span></span>' +
+      '<span class="settings-pill" id="settingsModePill">Mode: —</span>' +
+    '</div>'
+  );
+
+  const nav = el("nav", "snav");
+  nav.setAttribute("aria-label", "Kategori pengaturan");
+
+  const stage = el("div", "settings-stage");
+  const rail = el("aside", "settings-rail");
+  rail.setAttribute("aria-label", "Status koneksi dan ringkasan kategori");
+
   const bridge = el("div", "bridge");
   const span = el("div", "span", '<svg viewBox="0 0 600 90" aria-hidden="true"><path d="M20 70Q300 -30 580 70M20 70H580"/><path class="cable" d="M100 45V70M180 29V70M260 21V70M340 21V70M420 29V70M500 45V70"/><path class="car" d="M20 70H580"/></svg><div class="ends"><span>Chat AI</span><span>Tunnel</span><span>Komputer ini</span></div>');
   bridge.append(span, $("#conn").closest("section"));
-  const nav = el("nav", "snav");
-  nav.setAttribute("aria-label", "Kategori pengaturan");
-  grid.append(intro, bridge, nav);
-  [["#executionMode", "Mode eksekusi"], ["#mcpList", "MCP eksternal"], ["#skillList", "Pustaka Skill"], ["#roleList", "Pustaka Role"], ["#agentRoster", "Agents & akses"], ["#updateStatus", "Update lokal"]].forEach(([q, label]) => {
+
+  const overview = el("section", "settings-overview", '<div class="settings-overview-title">Ringkasan Kategori</div>');
+  const overviewGrid = el("div", "settings-overview-grid");
+  overview.append(overviewGrid);
+
+  rail.append(bridge, overview);
+  grid.append(intro, nav, stage, rail);
+
+  const cats = [
+    ["#executionMode", "Mode eksekusi", "shield", null],
+    ["#mcpList", "MCP eksternal", "plug", "#mcpCount"],
+    ["#skillList", "Pustaka Skill", "sparkles", "#skillCount"],
+    ["#roleList", "Pustaka Role", "users", "#roleCount"],
+    ["#agentRoster", "Agents & akses", "cpu", "#agentsCount"],
+    ["#updateStatus", "Update lokal", "refresh", "#updateBadge"],
+  ];
+
+  const tabs = [];
+  const tiles = [];
+
+  const activate = (idx) => {
+    stage.querySelectorAll(":scope > .card").forEach((n) => n.classList.remove("on"));
+    tabs.forEach((t, i) => {
+      const on = i === idx;
+      t.classList.toggle("on", on);
+      t.setAttribute("aria-current", on ? "page" : "false");
+    });
+    tiles.forEach((t, i) => {
+      t.classList.toggle("on", i === idx);
+      t.setAttribute("aria-pressed", String(i === idx));
+    });
+    const [q] = cats[idx];
+    const pane = $(q).closest("section");
+    pane.classList.add("on");
+    if (q === "#roleList") renderRoles(); // agent bisa mengubah pustaka kapan saja
+  };
+
+  cats.forEach(([q, label, iconKey, countSel], idx) => {
     const pane = $(q).closest("section");
     const tab = el("button", "");
     tab.type = "button";
-    tab.textContent = label;
-    tab.onclick = () => {
-      grid.querySelectorAll(":scope > .card, .snav button").forEach((n) => n.classList.remove("on"));
-      pane.classList.add("on");
-      tab.classList.add("on");
-      if (q === "#roleList") renderRoles(); // agent bisa mengubah pustaka kapan saja
+    tab.setAttribute("aria-controls", pane.id);
+    tab.setAttribute("aria-current", "false");
+    tab.innerHTML = `${ICONS[iconKey]}<span>${label}</span><span class="snav-badge" data-badge="${idx}"></span>`;
+    tab.onclick = () => activate(idx);
+    tab.onkeydown = (e) => {
+      if (e.key === "ArrowRight") { e.preventDefault(); const n = (idx + 1) % tabs.length; tabs[n].focus(); activate(n); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); const n = (idx - 1 + tabs.length) % tabs.length; tabs[n].focus(); activate(n); }
+      else if (e.key === "Home") { e.preventDefault(); tabs[0].focus(); activate(0); }
+      else if (e.key === "End") { e.preventDefault(); tabs[tabs.length - 1].focus(); activate(tabs.length - 1); }
     };
     nav.append(tab);
-    grid.append(pane);
+    stage.append(pane);
+    tabs.push(tab);
+
+    const tile = el("button", "ov-tile", `<span class="ov-tile-label">${label}</span><span class="ov-tile-val" data-ov="${idx}">—</span>`);
+    tile.type = "button";
+    tile.setAttribute("aria-pressed", "false");
+    tile.onclick = () => activate(idx);
+    overviewGrid.append(tile);
+    tiles.push(tile);
+
+    if (countSel) {
+      const src = $(countSel);
+      const syncCount = () => {
+        const txt = (src?.textContent || "").trim().replace(/[()]/g, "");
+        const badge = tab.querySelector(`[data-badge="${idx}"]`);
+        const ov = tile.querySelector(`[data-ov="${idx}"]`);
+        if (badge) badge.textContent = txt;
+        if (ov) ov.textContent = txt || "0";
+      };
+      if (src) new MutationObserver(syncCount).observe(src, { childList: true, characterData: true, subtree: true });
+      syncCount();
+    }
   });
-  nav.firstChild.click();
 
   const select = $("#executionMode");
+  const modeDescMap = {
+    "autonomous-safe": "Aksi baca bebas; perintah berisiko meminta persetujuan.",
+    "autonomous-developer": "Alur dev cepat untuk build, test, dan edit lokal.",
+    "restricted-operations": "Pembatasan ketat; sebagian besar mutasi diblokir/tanya.",
+  };
   const modes = el("div", "modes");
-  const sync = () => [...modes.children].forEach((b) => { const on = b.value === select.value; b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); });
+  const modePill = $("#settingsModePill");
+  const modeOv = overviewGrid.querySelector('[data-ov="0"]');
+  const sync = () => {
+    [...modes.children].forEach((b) => {
+      const on = b.value === select.value;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    const activeOpt = select.options[select.selectedIndex];
+    const shortLabel = activeOpt ? activeOpt.textContent.replace("Autonomous ", "Auto ") : "—";
+    if (modePill) modePill.textContent = `Mode: ${activeOpt ? activeOpt.textContent : "—"}`;
+    if (modeOv) modeOv.textContent = shortLabel;
+  };
   [...select.options].forEach((o) => {
-    const b = el("button", "");
+    const b = el("button", "",
+      `<span class="mode-head"><span class="mode-name">${o.textContent}</span><span class="mode-radio" aria-hidden="true"></span></span>` +
+      `<span class="mode-desc">${modeDescMap[o.value] || ""}</span>`
+    );
     b.type = "button";
     b.value = o.value;
-    b.textContent = o.textContent;
     b.onclick = () => { select.value = o.value; select.dispatchEvent(new Event("change")); sync(); };
     modes.append(b);
   });
@@ -4298,11 +5056,21 @@ loadAgents();
   select.hidden = true;
   new MutationObserver(sync).observe($("#executionModeHelp"), { childList: true });
   sync();
+  activate(0);
 
+  const connPill = $("#settingsConnPill");
+  const connText = $("#settingsConnText");
   const state = () => {
     const t = conn.tunnel?.status;
-    span.classList.toggle("up", t === "connected");
-    span.classList.toggle("broken", t === "failed");
+    const isUp = t === "connected";
+    const isBad = t === "failed";
+    span.classList.toggle("up", isUp);
+    span.classList.toggle("broken", isBad);
+    if (connPill) {
+      connPill.classList.toggle("is-up", isUp);
+      connPill.classList.toggle("is-bad", isBad);
+    }
+    if (connText) connText.textContent = isUp ? "Tunnel aktif" : isBad ? "Tunnel gagal" : "Tunnel menunggu";
   };
   new MutationObserver(state).observe($("#conn"), { childList: true });
   new MutationObserver(() => {
@@ -4311,6 +5079,7 @@ loadAgents();
     if (out.startsWith("✓")) { void span.offsetWidth; span.classList.add("cross"); state(); }
     else if (out.startsWith("✗") || out.startsWith("Gagal")) span.classList.add("broken");
   }).observe($("#testOut"), { childList: true });
+  state();
 })();
 $(".right-panel").prepend($("#agentFilter").parentElement);
 $(".more > div").append($("#addProjectBtn"), $("#removeProjectBtn"), $("#shutdownBtn"));
