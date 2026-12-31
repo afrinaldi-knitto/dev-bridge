@@ -218,9 +218,18 @@ describe("MCP e2e", () => {
       const described = toolData(await rpc("tools/call", { name: "describe_tool", arguments: { name: "read_file" } }));
       expect(described.inputSchema.properties.path).toBeDefined();
 
+      const skillResponse = await rpc("tools/call", { name: "invoke_tool", arguments: { name: "get_skill", arguments: { name: "ponytail" } } });
+      const skill = toolData(skillResponse);
+      expect(skillResponse.json.result.structuredContent).toMatchObject({ name: "ponytail" });
+      expect(skill.name).toBe("ponytail");
+      expect(skill.content).toContain("senior developer");
+      expect(skill.truncated).toBe(false);
+
       const invalid = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: {} } }));
       expect(invalid.error).toBe("INVALID_ARGS");
-      const read = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: "src/index.ts" } } }));
+      const readResponse = await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: "src/index.ts" } } });
+      const read = toolData(readResponse);
+      expect(readResponse.json.result.structuredContent.version).toMatch(/^[a-f0-9]{64}$/);
       expect(read.version).toMatch(/^[a-f0-9]{64}$/);
       const denied = toolData(await rpc("tools/call", { name: "invoke_tool", arguments: { name: "read_file", arguments: { path: ".env" } } }));
       expect(denied.error).toBe("DENIED_PATH");

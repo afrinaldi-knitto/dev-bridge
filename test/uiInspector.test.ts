@@ -188,6 +188,7 @@ describe.skipIf(!hasBrowser)("inspectUiLayout (headless browser nyata)", () => {
       expect(inspected.result.isError, inspected.result.content?.[0]?.text).toBeFalsy();
       expect(inspected.result.content).toHaveLength(2);
       const report = JSON.parse(inspected.result.content[0].text);
+      expect(inspected.result.structuredContent).toMatchObject({ ok: true });
       expect(report.ok).toBe(true);
       expect(inspected.result.content[1].type).toBe("image");
       expect(inspected.result.content[1].mimeType).toBe("image/png");

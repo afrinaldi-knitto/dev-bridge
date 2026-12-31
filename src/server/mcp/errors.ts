@@ -13,6 +13,10 @@ export function textResult(payload: unknown, isError = false) {
   // JSON KOMPAK (tanpa indent): pretty-print membuang ~10-20% token di setiap respons.
   return {
     content: [{ type: "text" as const, text: typeof payload === "string" ? payload : JSON.stringify(payload) }],
+    // Sertakan objek asli agar klien MCP yang mengandalkan structuredContent tetap menerima data.
+    ...(payload !== null && typeof payload === "object" && !Array.isArray(payload)
+      ? { structuredContent: payload as Record<string, unknown> }
+      : {}),
     ...(isError ? { isError: true } : {}),
   };
 }
@@ -27,6 +31,9 @@ export function multiContentResult(
       { type: "text" as const, text: typeof payload === "string" ? payload : JSON.stringify(payload) },
       ...images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType })),
     ],
+    ...(payload !== null && typeof payload === "object" && !Array.isArray(payload)
+      ? { structuredContent: payload as Record<string, unknown> }
+      : {}),
     ...(isError ? { isError: true } : {}),
   };
 }
