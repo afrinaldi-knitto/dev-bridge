@@ -1,12 +1,23 @@
 import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startDevBridge, type StartedDevBridge } from "../src/server/index.js";
 import { policyForExecutionMode } from "../src/server/core/policy.js";
 
 const tmpRoots: string[] = [];
 const running: StartedDevBridge[] = [];
+const prevHome = process.env.HOME;
+const prevUserProfile = process.env.USERPROFILE;
+let fakeHome = "";
+
+beforeAll(async () => {
+  // Isolasi ~/.devbridge agar client OAuth & config test tidak pernah mencemari atau menggeser client asli pemilik.
+  fakeHome = await mkdtemp(path.join(tmpdir(), "db-wp-home-"));
+  tmpRoots.push(fakeHome);
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+});
 
 async function makeProject(prefix: string): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), prefix));
@@ -48,6 +59,10 @@ async function startServer(root: string) {
 
 afterAll(async () => {
   for (const s of running) await s.close().catch(() => {});
+  if (prevHome === undefined) delete process.env.HOME;
+  else process.env.HOME = prevHome;
+  if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = prevUserProfile;
   for (const r of tmpRoots) await rm(r, { recursive: true, force: true }).catch(() => {});
 });
 

@@ -157,13 +157,17 @@ export class OAuthService {
       if (r.expiresAt < now) this.codes.delete(code);
     }
     this.prunePending();
-    const dyn = [...this.clients.values()]
-      .filter((c) => c.source === "dynamic")
-      // Yang terburuk dulu yang terbuang: belum disetujui & paling tua.
-      .sort((a, b) => (a.approved === true ? 1 : 0) - (b.approved === true ? 1 : 0) || a.createdAt.localeCompare(b.createdAt));
+    const activeClientIds = new Set<string>();
+    for (const r of this.accessTokens.values()) activeClientIds.add(r.clientId);
+    for (const r of this.refreshTokens.values()) activeClientIds.add(r.clientId);
+    // Client dinamis yang sudah disetujui pemilik ATAU memiliki token aktif tidak boleh tergeser oleh prune().
+    // Hanya client dinamis sementara (belum disetujui & tanpa token aktif) yang dibatasi maks 100.
+    const removableDyn = [...this.clients.values()]
+      .filter((c) => c.source === "dynamic" && c.approved !== true && !activeClientIds.has(c.clientId))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     let clientsChanged = false;
-    while (dyn.length > 100) {
-      const old = dyn.shift()!;
+    while (removableDyn.length > 100) {
+      const old = removableDyn.shift()!;
       this.clients.delete(old.clientId);
       clientsChanged = true;
     }
