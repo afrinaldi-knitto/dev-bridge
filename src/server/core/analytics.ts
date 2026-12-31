@@ -42,7 +42,7 @@ export interface AiMetricEvent {
 }
 
 /** Tool yang hasilnya ditentukan proses, bukan sekadar pemanggilan tool tanpa error. */
-const PROCESS_TOOLS = new Set(["run_command", "run_shell", "run_task", "verify_project"]);
+const PROCESS_TOOLS = new Set(["run_command", "run_shell", "run_skill_script", "run_task", "verify_project"]);
 
 export function extractProcessResult(tool: string, result: unknown): Pick<AiMetricEvent, "executionStatus" | "exitCode" | "jobId"> {
   if (!PROCESS_TOOLS.has(tool)) return {};

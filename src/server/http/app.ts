@@ -1,5 +1,5 @@
 import { addSkillArchive, scanSkills } from "../core/skillImport.js";
-import { addSkill, createSkill, libraryDir, listLibrary, listSkillFiles, readFileInSkill, removeSkill, setTargets } from "../core/skillLibrary.js";
+import { addSkill, createSkill, libraryDir, listLibrary, listSkillFiles, readFileInSkill, removeSkill, saveSkillContent, setTargets } from "../core/skillLibrary.js";
 import { parseFrontMatter } from "../core/projectRules.js";
 import { readFile, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
@@ -459,8 +459,8 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     res.json({ dir: libraryDir(), skills });
   }));
   app.post("/api/skills", ah(async (req, res) => {
-    const { source, name, description, body } = req.body ?? {};
-    if (typeof source === "string" && source.trim()) await addSkill(source.trim());
+    const { source, name, description, body, force } = req.body ?? {};
+    if (typeof source === "string" && source.trim()) await addSkill(source.trim(), force === true);
     else await createSkill(String(name ?? ""), String(description ?? ""), String(body ?? ""));
     res.json({ ok: true });
   }));
@@ -472,7 +472,11 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
   app.get("/api/skills/scan", ah(async (_req, res) => { res.json({ found: await scanSkills() }); }));
   app.post("/api/skills/upload", express.raw({ type: "application/octet-stream", limit: "20mb" }), ah(async (req, res) => {
     if (!Buffer.isBuffer(req.body)) throw new ToolError("INVALID_ARGS", "file kosong");
-    res.json({ name: await addSkillArchive(req.body, String(req.query.name ?? "skill.zip")) });
+    res.json({ name: await addSkillArchive(req.body, String(req.query.name ?? "skill.zip"), req.query.replace === "1") });
+  }));
+  app.put("/api/skills/:name/content", ah(async (req, res) => {
+    await saveSkillContent(String(req.params.name), String(req.body?.content ?? ""));
+    res.json({ ok: true });
   }));
   app.get("/api/skills/:name/files", ah(async (req, res) => { res.json({ files: await listSkillFiles(await skillPath(req.params.name)) }); }));
   app.get("/api/skills/:name/file", ah(async (req, res) => { res.json(await readFileInSkill(await skillPath(req.params.name), String(req.query.path ?? ""))); }));

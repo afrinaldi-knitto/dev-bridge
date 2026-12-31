@@ -407,7 +407,7 @@
   @media (max-width:820px) { .layout { grid-template-columns:minmax(0,1fr); } }
 /* ---------- Pustaka Skill ---------- */
 #skillCard.on { display:flex; flex-direction:column; gap:12px; }
-#skillCard .card-title { margin-bottom:0; }
+#skillCard .card-title { margin-bottom:0; flex-wrap:wrap; row-gap:8px; }
 .sk-sub { color:var(--mut); font-size:12px; margin-top:-6px; }
 .btn.sk-primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
 .btn.sk-primary:hover:not(:disabled) { filter:brightness(1.1); }
@@ -477,6 +477,12 @@
 .sk-tree button:hover { background:#151E2C; }
 .sk-tree button.sk-nested { padding-left:20px; }
 .sk-tree button.on { background:var(--acc-bg); color:var(--acc); }
+.sk-form { display:grid; gap:10px; margin:0; }
+.sk-form label { display:grid; gap:4px; font-size:12px; color:var(--mut); }
+.sk-form input, .sk-form textarea { box-sizing:border-box; width:100%; min-width:0; padding:8px 10px; border-radius:7px; border:1px solid var(--line); background:var(--bg); color:var(--text); font:inherit; font-size:12px; }
+.sk-form textarea { resize:vertical; min-height:240px; max-height:55vh; font-family:Consolas,"Cascadia Mono",ui-monospace,monospace; line-height:1.55; }
+.sk-form-foot { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; }
+.sk-form-err { margin-right:auto; color:var(--warn); font-size:12px; overflow-wrap:anywhere; }
 .sk-view pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:12px; white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; line-height:1.55; }
 @media (max-width:640px) {
   .sk-body { padding-left:12px; }
@@ -607,7 +613,7 @@
     </section>
 
     <section class="card" id="skillCard">
-      <div class="card-title">Pustaka Skill <span class="count" id="skillCount"></span><span class="spacer"></span><button type="button" id="skillScanBtn" class="btn sm">Pindai</button><button type="button" id="skillAddBtn" class="btn sm sk-primary">Unggah .skill / .zip</button></div>
+      <div class="card-title">Pustaka Skill <span class="count" id="skillCount"></span><span class="spacer"></span><button type="button" id="skillNewBtn" class="btn sm">Buat</button><button type="button" id="skillScanBtn" class="btn sm">Pindai</button><button type="button" id="skillAddBtn" class="btn sm sk-primary">Unggah .skill / .zip</button></div>
       <div class="sk-sub">Atur cakupan skill per project lewat popover tanpa memperpanjang kartu dengan daftar checkbox.</div>
       <input type="file" id="skillUpload" accept=".skill,.zip" hidden>
       <div id="skillError" class="small" style="color:var(--warn);overflow-wrap:anywhere"></div>
@@ -2546,8 +2552,53 @@ function viewSkill(name) {
       if (f === "SKILL.md") open(f, b);
     }
     const dlg = document.getElementById("skillDlg");
-    dlg.replaceChildren(skEl("div", { className: "sk-dlg-head" }, skEl("h3", {}, name), skEl("button", { type: "button", className: "btn sm", onclick: () => dlg.close() }, "Tutup")), skEl("div", { className: "sk-view" }, tree, pre));
-    dlg.showModal();
+    const edit = skEl("button", { type: "button", className: "btn sm", onclick: () => editSkill(name) }, "Edit SKILL.md");
+    dlg.replaceChildren(skDlgHead(name, edit), skEl("div", { className: "sk-view" }, tree, pre));
+    if (!dlg.open) dlg.showModal();
+  });
+}
+function skDlgHead(title, ...actions) {
+  const close = skEl("button", { type: "button", className: "btn sm", onclick: () => document.getElementById("skillDlg").close() }, "Tutup");
+  return skEl("div", { className: "sk-dlg-head" }, skEl("h3", {}, title), skEl("div", { className: "sk-actions" }, ...actions, close));
+}
+// Form di dalam dialog; error ditampilkan di form (bukan di kartu yang tertutup dialog).
+function skForm(title, fields, onSave) {
+  const dlg = document.getElementById("skillDlg");
+  const err = skEl("span", { className: "sk-form-err", role: "alert" });
+  const save = skEl("button", { type: "submit", className: "btn sm sk-primary" }, "Simpan");
+  const form = skEl("form", { className: "sk-form" }, ...fields.map(([label, input]) => skEl("label", {}, label, input)), skEl("div", { className: "sk-form-foot" }, err, save));
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    save.disabled = true; err.textContent = "";
+    try { await onSave(); } catch (e) { err.textContent = e.message || "Gagal"; }
+    save.disabled = false;
+  };
+  dlg.replaceChildren(skDlgHead(title), form);
+  if (!dlg.open) dlg.showModal();
+}
+function editSkill(name) {
+  return skRun(async () => {
+    let content = "", offset = 0;
+    do {
+      const r = await api(skUrl(name) + "/file?path=SKILL.md&offset=" + offset);
+      content += r.content; offset = r.next_offset;
+    } while (offset);
+    const body = skEl("textarea", { value: content, required: true, spellcheck: false, rows: 18 });
+    skForm("Edit " + name, [["SKILL.md", body]], async () => {
+      await api(skUrl(name) + "/content", { method: "PUT", body: JSON.stringify({ content: body.value }) });
+      await renderSkills(name);
+      await viewSkill(name);
+    });
+  });
+}
+function newSkill() {
+  const name = skEl("input", { required: true, maxLength: 64, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]*", placeholder: "mis. sop-deploy" });
+  const description = skEl("input", { required: true, placeholder: "Kapan skill ini dipakai" });
+  const body = skEl("textarea", { required: true, rows: 14, placeholder: "Instruksi untuk agent (Markdown)" });
+  skForm("Skill baru", [["Nama (huruf, angka, - atau _)", name], ["Deskripsi", description], ["Instruksi", body]], async () => {
+    await api("/api/skills", { method: "POST", body: JSON.stringify({ name: name.value, description: description.value, body: body.value }) });
+    document.getElementById("skillDlg").close();
+    await renderSkills(name.value);
   });
 }
 function skRenderFound() {
@@ -2556,7 +2607,7 @@ function skRenderFound() {
   const allFound = skFoundState.found;
   if (!allFound.length) { box.replaceChildren(); return; }
   const sources = ["Semua", ...new Set(allFound.flatMap((s) => skDedupeSources(s.agent, s.also)))];
-  const add = async (s) => api("/api/skills", { method: "POST", body: JSON.stringify({ source: s.path }) });
+  const add = async (s, force) => api("/api/skills", { method: "POST", body: JSON.stringify({ source: s.path, force }) });
   const allBtn = skEl("button", { type: "button", className: "btn sm" }, "Impor semua (0)");
   allBtn.onclick = () => skRun(async () => {
     const curQ = skFoundState.query.trim().toLowerCase();
@@ -2592,8 +2643,15 @@ function skRenderFound() {
     }
     for (const s of rows) {
       const srcs = skDedupeSources(s.agent, s.also);
-      const btn = skEl("button", { type: "button", className: "btn sm", disabled: s.inLibrary }, s.inLibrary ? "Sudah ada" : "Impor");
-      btn.onclick = () => skRun(async () => { await add(s); s.inLibrary = true; btn.disabled = true; btn.textContent = "Sudah ada"; await renderSkills(); paintRows(); });
+      const btn = skEl("button", { type: "button", className: "btn sm" }, s.inLibrary ? "Perbarui" : "Impor");
+      btn.onclick = () => skRun(async () => {
+        // Perbarui menimpa salinan pustaka (termasuk editan manual): butuh klik kedua.
+        if (s.inLibrary && btn.textContent === "Perbarui") { btn.textContent = "Timpa salinan?"; setTimeout(() => { btn.textContent = "Perbarui"; }, 3500); return; }
+        await add(s, s.inLibrary);
+        s.inLibrary = true;
+        await renderSkills();
+        paintRows();
+      });
       cat.append(skEl("div", { className: "sk-cat-row", title: s.path },
         skEl("div", { className: "sk-cat-info" },
           skEl("span", { className: "sk-name" }, s.name),
@@ -2619,9 +2677,18 @@ document.getElementById("skillUpload").onchange = (ev) => skRun(async () => {
   const file = ev.target.files[0];
   if (!file) return;
   ev.target.value = "";
-  await api("/api/skills/upload?name=" + encodeURIComponent(file.name), { method: "POST", headers: { "content-type": "application/octet-stream" }, body: file });
-  await renderSkills();
+  const send = async (replace) => {
+    await api("/api/skills/upload?name=" + encodeURIComponent(file.name) + (replace ? "&replace=1" : ""), { method: "POST", headers: { "content-type": "application/octet-stream" }, body: file });
+    await renderSkills();
+  };
+  try {
+    await send(false);
+  } catch (e) {
+    if (!/sudah ada/.test(e.message || "")) throw e;
+    openModal({ title: "Perbarui skill yang sudah ada?", sub: "Isi salinan di pustaka (termasuk editan manual) diganti isi " + file.name + ". Pengaturan project tetap.", okText: "Perbarui", showExec: false, onConfirm: () => skRun(() => send(true)) });
+  }
 });
+document.getElementById("skillNewBtn").onclick = newSkill;
 document.getElementById("skillAddBtn").onclick = () => document.getElementById("skillUpload").click();
 document.getElementById("skillScanBtn").onclick = () => skRun(async () => {
   const btn = document.getElementById("skillScanBtn");

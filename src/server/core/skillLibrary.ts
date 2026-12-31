@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import { ToolError } from "./pathGuard.js";
@@ -52,9 +52,26 @@ export async function addSkill(source: string, force = false): Promise<string> {
   for (const rel of await readdir(real, { recursive: true })) {
     if ((await lstat(path.join(real, rel))).isSymbolicLink()) throw new ToolError("INVALID_SKILL", `symlink ditolak: ${rel}`);
   }
-  await rm(to, { recursive: true, force: true });
-  await cp(real, to, { recursive: true });
+  // Salin ke staging dulu: bila gagal, versi lama tetap utuh. Titik di awal nama = tidak terbaca sebagai skill.
+  const staging = path.join(libraryDir(), `.staging-${name}`);
+  await rm(staging, { recursive: true, force: true });
+  try {
+    await cp(real, staging, { recursive: true });
+    await rm(to, { recursive: true, force: true });
+    await rename(staging, to);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
   return name;
+}
+
+/** Timpa SKILL.md; pemasangan project tidak berubah. */
+export async function saveSkillContent(name: string, content: string): Promise<void> {
+  assertName(name);
+  const file = path.join(libraryDir(), name, "SKILL.md");
+  if (!existsSync(file)) throw new ToolError("NOT_FOUND", `skill tidak ada di pustaka: ${name}`);
+  if (!content.trim()) throw new ToolError("INVALID_SKILL", "isi SKILL.md tidak boleh kosong");
+  await writeFile(file, content);
 }
 
 /** target "*" = global. Melepas tidak menghapus file skill. */

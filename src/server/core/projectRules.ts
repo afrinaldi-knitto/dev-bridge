@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { ToolError } from "./pathGuard.js";
@@ -195,7 +196,7 @@ export async function listSkills(root: string, projectId?: string): Promise<Skil
   return out;
 }
 
-export async function getSkill(root: string, name: string, projectId?: string): Promise<{ name: string; description: string; when: string; path: string; content: string; truncated: boolean; files?: string[] }> {
+export async function getSkill(root: string, name: string, projectId?: string): Promise<{ name: string; description: string; when: string; path: string; content: string; truncated: boolean; files?: string[]; directory?: string }> {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name ?? "")) {
     throw new ToolError("INVALID_SKILL", `nama skill tidak valid: ${JSON.stringify(name)}`);
   }
@@ -221,7 +222,34 @@ export async function getSkill(root: string, name: string, projectId?: string): 
     content: truncated ? raw.slice(0, MAX_SKILL_CHARS) + "\n[…dipangkas; lanjutkan dengan read_skill_file]" : raw,
     truncated,
     files: await listSkillFiles(dir),
+    directory: dir,
   };
+}
+
+const INTERPRETERS: Record<string, string[]> = {
+  ".js": [process.execPath], ".mjs": [process.execPath], ".cjs": [process.execPath],
+  ".py": [process.platform === "win32" ? "python" : "python3"],
+  ".sh": ["bash"],
+  ".ps1": ["powershell", "-NoProfile", "-File"],
+};
+
+/** Siapkan eksekusi satu file script di dalam folder skill; hash mencakup seluruh isi folder. */
+export async function resolveSkillScript(root: string, name: string, file: string, projectId?: string) {
+  const found = (await listSkills(root, projectId)).find((s) => s.name === name);
+  if (!found || found.source === "builtin") throw new ToolError("NOT_FOUND", `skill tanpa script: ${name}`);
+  const dir = skillDir(root, found);
+  const { absolute_path } = await readFileInSkill(dir, file);
+  const interpreter = INTERPRETERS[path.extname(absolute_path).toLowerCase()];
+  if (!interpreter) {
+    throw new ToolError("INVALID_ARGS", `tipe script tidak didukung: ${file}`, { hint: `Didukung: ${Object.keys(INTERPRETERS).join(" ")}. Lainnya jalankan lewat run_command.` });
+  }
+  const hash = createHash("sha256");
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  for (const f of entries.filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name)).sort()) {
+    hash.update(path.relative(dir, f)).update(await readFile(f));
+  }
+  const [cmd, ...preArgs] = interpreter as [string, ...string[]];
+  return { cmd, args: [...preArgs, absolute_path], hash: hash.digest("hex").slice(0, 16) };
 }
 
 function skillDir(root: string, s: SkillSummary): string {

@@ -183,6 +183,14 @@ Kelompok tool MCP:
 | Status agent & koordinasi | `set_agent_status`, `list_agents`, `list_file_locks`, `acquire_file_lock`, `release_file_lock`, `resolve_file_lock_conflict` |
 | Biner | `write_binary_file`, `begin_binary_upload` → `append_binary_chunk` → `commit_binary_upload`, `read_binary_file`, `get_file_info` |
 
+### Pustaka Skill
+
+Kartu **Pustaka Skill** menyimpan skill (folder berisi `SKILL.md`, boleh dengan `references/`, `scripts/`, dll.) di `~/.devbridge/skills`. Skill bisa dibuat/diedit di UI, diunggah (`.skill`/`.zip`), atau dipindai dari folder skill agent lain di perangkat, lalu dipasang global atau per project.
+
+- **Wajib dibaca:** selama skill yang terpasang belum dimuat dengan `get_skill`, tool edit/eksekusi (termasuk MCP eksternal non read-only) ditolak `SKILL_REQUIRED`. Tool baca tidak ditahan. Wajib dimuat ulang setelah `get_project_info`, saat isi `SKILL.md` berubah, restart server, atau setelah 4 jam.
+- **Script:** `run_skill_script` menjalankan `.js .mjs .cjs .py .sh .ps1` dari folder skill (cwd = root project; interpreter harus terpasang). Policy default `ask`: disetujui sekali per versi isi skill, sampai server restart.
+- **Perbarui:** impor ulang lewat **Pindai** atau unggah arsip yang sama; pemasangan project tetap, editan manual pada salinan tertimpa.
+
 Panel UI:
 
 - **Kiri** — Explorer (pohon file) & Perubahan (dibuat/diubah/dihapus + statistik).

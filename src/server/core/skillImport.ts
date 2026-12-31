@@ -71,7 +71,7 @@ function unzip(buf: Buffer): { name: string; data: Buffer }[] {
   return out;
 }
 
-export async function addSkillArchive(buf: Buffer, fileName: string): Promise<string> {
+export async function addSkillArchive(buf: Buffer, fileName: string, force = false): Promise<string> {
   const files = unzip(buf);
   const main = files.filter((f) => /(^|\/)SKILL\.md$/.test(f.name)).sort((a, b) => a.name.length - b.name.length)[0];
   if (!main) throw bad("arsip tidak berisi SKILL.md");
@@ -85,7 +85,7 @@ export async function addSkillArchive(buf: Buffer, fileName: string): Promise<st
       await mkdir(path.dirname(dest), { recursive: true });
       await writeFile(dest, f.data);
     }
-    return await addSkill(path.join(tmp, name));
+    return await addSkill(path.join(tmp, name), force);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

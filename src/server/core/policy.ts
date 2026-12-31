@@ -37,7 +37,7 @@ const MUTATING = new Set([
   "register_task", "unregister_task",
   "begin_task", "update_workplan", "claim_next_workplan_step", "resume_task", "end_task", "set_agent_status",
   "acquire_file_lock", "release_file_lock", "resolve_file_lock_conflict", "handoff_workplan",
-  "run_command", "run_shell", "verify_project", "inspect_ui_layout",
+  "run_command", "run_shell", "run_skill_script", "verify_project", "inspect_ui_layout",
 ]);
 
 const RESTRICTED_SAFE_CONTROLS = new Set([
@@ -67,6 +67,8 @@ export class PolicyEngine {
   private pending = new Map<string, PendingApproval>();
   /** Daftar tool yang sudah disetujui pemilik di project ini; berlaku otomatis sampai dicabut atau ditimpa deny. */
   private approvedTools: Set<string>;
+  /** Persetujuan script skill per isi (nama@hash): sengaja hanya di memori, tidak masuk config global. */
+  private approvedScripts = new Set<string>();
   constructor(
     private policy: Record<string, PolicyValue>,
     private bus: EventBus,
@@ -148,6 +150,7 @@ export class PolicyEngine {
   }
 
   clearApprovedTools(): number {
+    this.approvedScripts.clear();
     const count = this.approvedTools.size;
     if (!count) return 0;
     this.approvedTools.clear();
@@ -264,6 +267,16 @@ export class PolicyEngine {
     const remember = opts.remember ?? true;
     if (remember && this.approvedTools.has(tool)) return;
     await this.awaitApproval(tool, detail, timeoutMs, remember);
+  }
+
+  /** Script skill: policy run_skill_script, lalu approval sekali per versi skill. */
+  async checkSkillScript(key: string, detail: string, timeoutMs = 45_000): Promise<void> {
+    this.assertKillSwitch("run_skill_script");
+    const mode = this.get("run_skill_script");
+    if (mode === "deny") throw new ToolError("APPROVAL_DENIED", "Tool run_skill_script dinonaktifkan oleh policy.");
+    if (mode === "allow" || this.approvedScripts.has(key)) return;
+    await this.awaitApproval("run_skill_script", `${detail} [${key}]`, timeoutMs, false);
+    this.approvedScripts.add(key);
   }
 
   /**

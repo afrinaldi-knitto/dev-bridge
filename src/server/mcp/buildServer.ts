@@ -12,7 +12,8 @@ import { classifyCommandRisk } from "../core/commandRisk.js";
 import { freshEnv } from "../core/commandEnv.js";
 import { GitWorktreeManager } from "../core/gitWorktrees.js";
 import { DependencyGraphAnalyzer } from "../core/dependencyGraph.js";
-import { getSkill, listSkills, loadProjectRules, readSkillFile } from "../core/projectRules.js";
+import { getSkill, listSkills, loadProjectRules, readSkillFile, resolveSkillScript } from "../core/projectRules.js";
+import { assertSkillsRead, markSkillRead, pendingSkills, resetSkillReads } from "../core/skillGate.js";
 import { formatHandoff, readHandoff } from "../core/handoff.js";
 import { runVerifyLevel, type VerifyLevel } from "../core/verify.js";
 import { inspectUiLayout } from "../core/uiInspector.js";
@@ -47,7 +48,14 @@ const BALANCED_CORE_TOOLS = new Set([
   "get_project_info", "list_files", "read_file", "read_files", "search", "find_symbol",
   "str_replace", "write_file", "git_diff",
   "run_command", "run_task", "get_task_output", "verify_project", "get_diagnostics", "inspect_ui_layout",
-  "begin_task", "update_workplan", "resume_task", "end_task", "get_skill", "read_skill_file",
+  "begin_task", "update_workplan", "resume_task", "end_task", "get_skill", "read_skill_file", "run_skill_script",
+]);
+
+/** Tool yang mengubah project atau menjalankan kode: ditahan sampai skill terpasang dimuat. */
+const SKILL_GATED_TOOLS = new Set([
+  "write_file", "str_replace", "make_dir", "move_path", "delete_path", "git_restore",
+  "write_binary_file", "begin_binary_upload", "commit_binary_upload", "git_worktree_create", "git_worktree_remove",
+  "run_command", "run_shell", "run_task", "run_skill_script", "register_task", "verify_project",
 ]);
 
 function extractResultErrorCode(result: unknown): string | undefined {
@@ -77,7 +85,7 @@ function schemaBytesEstimate(cfg: Record<string, any>): number {
  * atau birokrasi tool berlebihan. Detail tool lanjutan ada di deskripsi tiap tool.
  */
 export const SERVER_INSTRUCTIONS = `DevBridge = tanganmu di mesin lokal untuk project aktif.
-0) SKILL: bila skill di get_project_info cocok dengan tugas, WAJIB get_skill (pendukung: read_skill_file) lalu ikuti.
+0) SKILL: WAJIB get_skill semua requiredSkills (get_project_info) sebelum mengerjakan, juga skill lain yang cocok; file: read_skill_file, script: run_skill_script.
 1) ORIENTASI CEPAT: panggil get_project_info sekali (sudah memuat Git, rules, skill, workplan, file locks). Bila ada workplan aktif, panggil resume_task. Untuk edit kecil 1-2 file, langsung baca -> edit -> verifikasi tanpa birokrasi berlebih; untuk tugas multi-langkah R1+, pakai begin_task -> update_workplan -> end_task agar progres aman bila chat kena limit. Limit datang tanpa aba-aba: panggil update_workplan SETIAP satu langkah selesai, jangan ditumpuk di akhir. Edit tanpa begin_task otomatis dicatat server sebagai workplan: segera isi update_workplan {goal, next_action}, lalu end_task setelah selesai.
 2) BACA & EDIT PRESISI: gunakan read_files (batch) atau read_file (line_numbers=true) dan find_symbol (navigasi semantik TS/JS) sebelum edit. Gunakan str_replace dengan edits[] untuk multi-edit atomik + expected_version; perhatikan syntaxErrors instan di respons edit.
 3) VERIFIKASI: panggil get_diagnostics atau verify_project quick/full; tanpa bukti lulus = belum selesai.
@@ -142,6 +150,7 @@ export function deriveActivityLabel(tool: string, a: Record<string, any>): { lab
     case "verify_project": return { label: `Memverifikasi project (${p(a.level) || "quick"})`, history: true };
     case "inspect_ui_layout": return { label: `Memeriksa layout UI ${p(a.path) || p(a.url)}`.trim(), history: true };
     case "get_skill": return { label: `Memuat skill ${p(a.name)}`, history: false };
+    case "run_skill_script": return { label: `Script skill ${p(a.name)}/${p(a.file)}`, history: true };
     case "review_changes": return { label: "Review perubahan sesi ini", history: true };
     case "audit_project": return { label: "Audit seluruh project", history: true };
     case "get_handoff": return { label: "Memuat handoff sesi sebelumnya", history: false };
@@ -267,15 +276,22 @@ async function readmeExcerpt(root: string, maxChars = 600): Promise<string | nul
  * untuk approval dikurangkan dari budget tunggu agar total respons tidak
  * menembus batas ~100 dtk Cloudflare Tunnel.
  */
-async function adhocTool(ctx: Ctx, tool: "run_command" | "run_shell", spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number; env?: Record<string, string> }, argsSummary: Record<string, unknown>, waitSeconds: number) {
+async function adhocTool(ctx: Ctx, tool: "run_command" | "run_shell" | "run_skill_script", spec: { cmd?: string; args?: string[]; shellCommand?: string; timeoutMs?: number; env?: Record<string, string> }, argsSummary: Record<string, unknown>, waitSeconds: number, script?: { key: string; riskText: string }) {
   const t0 = Date.now();
   const d = deriveActivityLabel(tool, argsSummary);
   ctx.agentStatus.setActivity(d.label, tool, "mcp");
   try {
     const text = spec.shellCommand ?? `${spec.cmd} ${(spec.args ?? []).join(" ")}`;
-    const risk = classifyCommandRisk(text, ctx.config.securityProfile ?? "safe", spec.cmd);
+    const risk = classifyCommandRisk(script?.riskText ?? text, ctx.config.securityProfile ?? "safe", script ? undefined : spec.cmd);
     const securityEpoch = ctx.policy.epoch;
-    await ctx.policy.checkWithRisk(tool, `${tool}: ${d.label}`, risk.decision, risk.reasons);
+    if (script) {
+      // Script skill = kode arbitrer: selalu dianggap risky, disetujui per isi skill.
+      if (risk.decision === "deny") throw new ToolError("APPROVAL_DENIED", `argumen script ditolak: ${risk.reasons.join("; ")}`);
+      risk.risk = "risky";
+      await ctx.policy.checkSkillScript(script.key, `${tool}: ${script.riskText}`);
+    } else {
+      await ctx.policy.checkWithRisk(tool, `${tool}: ${d.label}`, risk.decision, risk.reasons);
+    }
     let preExecutionCheckpoint: string | undefined;
     if (risk.risk === "risky" && ctx.config.autoCheckpoint) {
       // Mutasi lewat shell tidak tercatat per-file di checkpoint sesi — snapshot
@@ -328,7 +344,15 @@ function reg(server: McpServer, name: string, cfg: Record<string, any>, handler:
     const extTarget = name === "invoke_tool" ? parseExternalToolName(targetName) : null;
     const isInternalDelegated = name === "invoke_tool" && !extTarget && Boolean(deferred?.has(targetName));
     try {
-      const result = await handler(args);
+      let blocked: unknown;
+      if (ctxRef && SKILL_GATED_TOOLS.has(name)) {
+        try {
+          assertSkillsRead(ctxRef.projectId, ctxRef.agents.current().id);
+        } catch (e) {
+          blocked = textResult(toErrorPayload(e), true);
+        }
+      }
+      const result = blocked ?? await handler(args);
       const failed = Boolean((result as any)?.isError);
       recordMcpToolUsage(projectIdByServer.get(server) ?? "unknown", name, args, result, failed);
       const errCode = failed ? extractResultErrorCode(result) : undefined;
@@ -411,6 +435,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     inputSchema: { max_files: z.number().int().min(0).max(2000).optional() },
     annotations: { readOnlyHint: true },
   }, async (a: any) => wrap(ctx, "get_project_info", a, "info", async () => {
+    resetSkillReads(ctx.projectId, ctx.agents.current().id); // orientasi = sesi chat baru: skill wajib dimuat ulang
     await refreshProjectTasks(ctx); // pemilik bisa saja baru mengedit devbridge.config.json
     const pkg = (await readJsonSafe(path.join(ctx.root, "package.json"))) ?? {};
     const tsRaw = await readJsonSafe(path.join(ctx.root, "tsconfig.json"));
@@ -450,7 +475,8 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
         ...(loadedRules.truncated ? { note: "Aturan melebihi 8000 karakter dan terpotong; baca AGENTS.md lengkap dengan read_file." } : {}),
       },
       skills: await listSkills(ctx.root, ctx.projectId),
-      skillsInstruction: "Bila ada skill yang cocok dengan tugas, WAJIB get_skill(name) sebelum mengerjakan.",
+      requiredSkills: pendingSkills(ctx.projectId, ctx.agents.current().id),
+      skillsInstruction: "WAJIB get_skill(name) untuk SEMUA requiredSkills sebelum mengerjakan; skill lain dimuat bila cocok dengan tugas.",
       verify: {
         quick: !!(ctx.config.verify?.quick?.length || ctx.tasks.listTasks().some((t) => t.name === "typecheck")),
         full: !!(ctx.config.verify?.full?.length || ctx.tasks.listTasks().some((t) => ["typecheck", "test", "build"].includes(t.name))),
@@ -490,6 +516,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     inputSchema: { max_files: z.number().int().min(0).max(2000).optional() },
     annotations: { readOnlyHint: true },
   }, async (a: any) => wrap(ctx, "get_project_context", a, "context", async () => {
+    resetSkillReads(ctx.projectId, ctx.agents.current().id);
     await refreshProjectTasks(ctx);
     const pkg = (await readJsonSafe(path.join(ctx.root, "package.json"))) ?? {};
     const tsRaw = await readJsonSafe(path.join(ctx.root, "tsconfig.json"));
@@ -512,6 +539,8 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     const rules = await loadProjectRules(ctx.root);
     if (rules.sources.length) headLines.push(`Rules project (${rules.sources.join(", ")}):\n${rules.text}`);
     const skills = await listSkills(ctx.root, ctx.projectId);
+    const required = pendingSkills(ctx.projectId, ctx.agents.current().id);
+    if (required.length) headLines.push(`SKILL WAJIB (get_skill semuanya sebelum mengerjakan): ${required.join(", ")}`);
     if (skills.length) {
       headLines.push(`Skills tersedia (bila cocok dengan tugas, WAJIB get_skill sebelum mengerjakan): ${skills.map((s) => `${s.name} — ${s.description}${s.when ? ` [kapan: ${s.when}]` : ""}`).join("; ")}`);
     }
@@ -881,7 +910,11 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     description: "Ambil isi lengkap dan daftar file satu skill (project, pustaka terpasang, atau bawaan) — SOP khusus yang dimuat saat dibutuhkan. Katalog skill ada di get_project_context/get_project_info. Gunakan sebelum mulai pekerjaan yang cocok dengan deskripsinya.",
     inputSchema: { name: z.string().min(1).max(64) },
     annotations: { readOnlyHint: true },
-  }, async (a: any) => wrap(ctx, "get_skill", a, a.name, () => getSkill(ctx.root, a.name, ctx.projectId)));
+  }, async (a: any) => wrap(ctx, "get_skill", a, a.name, async () => {
+    const skill = await getSkill(ctx.root, a.name, ctx.projectId);
+    markSkillRead(ctx.projectId, ctx.agents.current().id, skill.name);
+    return skill;
+  }));
 
   reg(server, "read_skill_file", {
     title: "Baca file skill",
@@ -889,6 +922,29 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     inputSchema: { name: z.string().min(1).max(64), file: z.string().min(1).max(300), offset: z.number().int().min(0).optional() },
     annotations: { readOnlyHint: true },
   }, async (a: any) => wrap(ctx, "read_skill_file", a, `${a.name}/${a.file}`, () => readSkillFile(ctx.root, a.name, a.file, a.offset ?? 0, ctx.projectId)));
+
+  reg(server, "run_skill_script", {
+    title: "Jalankan script skill",
+    description: "Jalankan file script (.js .mjs .cjs .py .sh .ps1) di dalam folder skill yang tersedia untuk project ini; cwd=root project, args = array argumen. Butuh persetujuan pemilik per versi skill. Muat skill dengan get_skill lebih dulu.",
+    inputSchema: {
+      name: z.string().min(1).max(64),
+      file: z.string().min(1).max(300),
+      args: z.array(z.string()).max(200).optional(),
+      wait_seconds: z.number().min(0).max(60).optional(),
+      timeout_ms: z.number().int().min(1000).max(86400000).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  }, async (a: any) => {
+    let script: Awaited<ReturnType<typeof resolveSkillScript>>;
+    try {
+      script = await resolveSkillScript(ctx.root, a.name, a.file, ctx.projectId);
+    } catch (e) {
+      return textResult(toErrorPayload(e), true);
+    }
+    const extra: string[] = a.args ?? [];
+    return adhocTool(ctx, "run_skill_script", { cmd: script.cmd, args: [...script.args, ...extra], timeoutMs: a.timeout_ms }, { name: a.name, file: a.file, args: extra }, a.wait_seconds ?? 55,
+      { key: `${a.name}@${script.hash}`, riskText: `${a.name}/${a.file} ${extra.join(" ")}`.trim() });
+  });
 
   reg(server, "list_projects", {
     title: "Daftar project yang di-assign",
@@ -2021,6 +2077,7 @@ Langkah wajib:
         if (!spec) throw new ToolError("NOT_FOUND", `Server MCP eksternal tidak ditemukan: ${ext.server}`);
         const toolEntry = await ctx.mcpBridge.describeTool(a.name);
         if (!toolEntry) throw new ToolError("NOT_FOUND", `Tool '${ext.tool}' tidak ditemukan di server '${ext.server}'`);
+        if (!toolEntry.readOnlyHint) assertSkillsRead(ctx.projectId, ctx.agents.current().id);
         const externalEpoch = ctx.policy.epoch;
         await ctx.policy.checkExternalMcp({
           server: ext.server,
