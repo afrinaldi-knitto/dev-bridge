@@ -16,6 +16,8 @@ export interface WorkplanStep {
   title: string;
   status: StepStatus;
   note?: string;
+  /** Role yang otomatis aktif saat langkah ini in_progress. */
+  role?: string;
   /** Step ID yang wajib berstatus done sebelum langkah ini dapat dijalankan. */
   dependsOn?: string[];
   /** Principal agent yang mengklaim langkah in_progress. */
@@ -98,6 +100,7 @@ export interface WorkplanStepInput {
   title?: string;
   status?: StepStatus;
   note?: string;
+  role?: string;
   dependsOn?: string[];
 }
 
@@ -150,6 +153,7 @@ function normalizeStepsInput(input?: (string | WorkplanStepInput)[]): WorkplanSt
         title,
         status: item.status ?? (idx === 0 && dependsOn.length === 0 ? "in_progress" : "pending"),
         note: item.note ? clip(item.note, MAX_NOTE_CHARS) : undefined,
+        role: item.role || undefined,
         dependsOn,
         touchedFiles: [],
         updatedAt: now,
@@ -779,6 +783,7 @@ export class WorkplanStore {
             if (patch.title !== undefined && patch.title.trim()) existing.title = clip(patch.title, 200);
             if (patch.status !== undefined) existing.status = patch.status;
             if (patch.note !== undefined) existing.note = clip(patch.note, MAX_NOTE_CHARS);
+            if (patch.role !== undefined) existing.role = patch.role || undefined;
             if (patch.dependsOn !== undefined) existing.dependsOn = [...new Set(patch.dependsOn.filter((dep) => typeof dep === "string" && dep.trim()))];
             existing.updatedAt = now;
             if (prevStatus !== "done" && existing.status === "done") newlyDoneStepIds.push(existing.id);
@@ -790,6 +795,7 @@ export class WorkplanStore {
               title: clip(patch.title, 200),
               status,
               note: patch.note ? clip(patch.note, MAX_NOTE_CHARS) : undefined,
+              role: patch.role || undefined,
               dependsOn: patch.dependsOn ? [...new Set(patch.dependsOn.filter((dep) => typeof dep === "string" && dep.trim()))] : [],
               touchedFiles: [],
               updatedAt: now,
@@ -1186,7 +1192,7 @@ export class WorkplanStore {
         const icon = s.status === "done" ? "[x]" : s.status === "in_progress" ? "[~]" : s.status === "blocked" ? "[!]" : s.status === "skipped" ? "[-]" : "[ ]";
         const files = s.touchedFiles.length ? ` (file: ${s.touchedFiles.slice(0, 6).join(", ")}${s.touchedFiles.length > 6 ? "…" : ""})` : "";
         const note = s.note ? ` — ${s.note}` : "";
-        lines.push(`${icon} ${s.id}: ${s.title}${note}${files}`);
+        lines.push(`${icon} ${s.id}${s.role ? ` [${s.role}]` : ""}: ${s.title}${note}${files}`);
       }
     }
     if (wp.decisions.length) {

@@ -373,9 +373,13 @@
   .small, .card-body, .card details, .card .btn-row .btn, .btn.sm, .item .mono, .agent-roster-item, .wp-step, .wp-goal, #taskOut { font-size:12px; }
   .more { position:relative; flex:none; } .more:not([open]) > div { display:none; } .more summary { list-style:none; }
   .more > div { position:absolute; right:0; top:34px; z-index:30; display:flex; flex-direction:column; gap:8px; padding:10px; min-width:160px; background:var(--card); border:1px solid var(--line); border-radius:8px; }
-  .settings-grid { flex:1; min-height:0; overflow:auto; display:grid; grid-template-columns:200px minmax(0,1fr); grid-template-rows:auto 1fr; align-items:start; gap:16px; padding:24px max(16px, calc((100% - 1040px) / 2)); }
+  .settings-grid { flex:1; min-height:0; overflow:auto; display:grid; grid-template-columns:220px minmax(0,760px); grid-template-rows:auto auto minmax(0,1fr); justify-content:center; align-content:start; align-items:start; gap:14px 20px; padding:24px clamp(16px,4vw,48px) 36px; }
+  .settings-intro { grid-column:1 / -1; display:flex; flex-direction:column; gap:4px; }
+  .settings-intro h1 { margin:0; font-size:22px; line-height:1.25; letter-spacing:-.02em; }
+  .settings-intro p { margin:0; color:var(--mut); font-size:12px; }
   .settings-grid > .card:not(.on) { display:none; }
-  .settings-grid .card { padding:20px; gap:10px; }
+  .settings-grid > .card.on { grid-column:2; min-width:0; width:100%; }
+  .settings-grid .card { padding:20px; gap:12px; }
   .settings-grid .card-title { font-size:15px; }
   .settings-grid .card-scroll { max-height:420px; }
   .bridge { grid-column:1 / -1; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:24px; align-items:center; background:linear-gradient(180deg,#10243A,var(--card)); border:1px solid var(--line); border-radius:16px; padding:20px; }
@@ -390,14 +394,21 @@
   @keyframes cross { 0% { stroke-dashoffset:28; opacity:1; } 100% { stroke-dashoffset:-560; opacity:1; } }
   @media (prefers-reduced-motion:reduce) { .span.cross .car { animation:none; } }
   .ends { display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-weight:600; font-size:12px; }
-  .snav { display:flex; flex-direction:column; gap:4px; }
-  .snav button { text-align:left; padding:10px 12px; border:0; border-radius:8px; background:none; color:var(--mut); font:inherit; cursor:pointer; }
-  .snav button:hover { color:var(--text); }
-  .snav button.on { background:var(--line); color:var(--text); font-weight:600; }
+  .snav { grid-column:1; display:flex; flex-direction:column; gap:4px; width:100%; padding:8px; background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+  .snav button { width:100%; min-height:38px; text-align:left; padding:9px 12px; border:0; border-radius:8px; background:none; color:var(--mut); font:inherit; cursor:pointer; }
+  .snav button:hover { color:var(--text); background:#151E2C; }
+  .snav button.on { background:var(--acc-bg); color:#BBD2FF; font-weight:600; }
   .modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:8px; }
   .modes button { min-height:64px; padding:12px; text-align:left; border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); font:inherit; font-weight:600; cursor:pointer; }
   .modes button.on { border-color:var(--acc); background:var(--acc-bg); box-shadow:inset 0 -3px 0 var(--acc); }
-  @media (max-width:820px) { .settings-grid { grid-template-columns:minmax(0,1fr); } .bridge { grid-template-columns:minmax(0,1fr); } .snav { flex-direction:row; flex-wrap:wrap; } }
+  @media (max-width:820px) {
+    .settings-grid { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto auto minmax(0,1fr); gap:12px; padding:18px 14px 28px; }
+    .settings-intro, .bridge, .snav, .settings-grid > .card.on { grid-column:1; }
+    .bridge { grid-template-columns:minmax(0,1fr); gap:12px; padding:16px; }
+    .snav { flex-direction:row; flex-wrap:wrap; padding:6px; }
+    .snav button { width:auto; min-height:34px; padding:7px 10px; }
+    .settings-grid .card { padding:16px; }
+  }
   #apprToggle { display:none; }
   @media (max-width:1180px) {
     .layout { grid-template-columns:260px minmax(0,1fr); }
@@ -406,8 +417,8 @@
   }
   @media (max-width:820px) { .layout { grid-template-columns:minmax(0,1fr); } }
 /* ---------- Pustaka Skill ---------- */
-#skillCard.on { display:flex; flex-direction:column; gap:12px; }
-#skillCard .card-title { margin-bottom:0; flex-wrap:wrap; row-gap:8px; }
+#skillCard.on, #roleCard.on { display:flex; flex-direction:column; gap:12px; }
+#skillCard .card-title, #roleCard .card-title { margin-bottom:0; flex-wrap:wrap; row-gap:8px; }
 .sk-sub { color:var(--mut); font-size:12px; margin-top:-6px; }
 .btn.sk-primary { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
 .btn.sk-primary:hover:not(:disabled) { filter:brightness(1.1); }
@@ -619,8 +630,13 @@
       <div id="skillError" class="small" style="color:var(--warn);overflow-wrap:anywhere"></div>
       <div id="skillList" class="small"></div>
       <div id="skillFound" class="small"></div>
-      <div id="skillScopePop" class="sk-pop" role="dialog" aria-label="Atur scope project" hidden></div>
-      <dialog id="skillDlg"></dialog>
+    </section>
+
+    <section class="card" id="roleCard">
+      <div class="card-title">Pustaka Role <span class="count" id="roleCount"></span><span class="spacer"></span><button type="button" id="roleNewBtn" class="btn sm sk-primary">Buat role</button></div>
+      <div class="sk-sub">Role menentukan instruksi, skill wajib, dan akses agent. Agent juga dapat mengelola dan memasang role sendiri.</div>
+      <div id="roleError" class="small" role="alert" style="color:var(--warn);overflow-wrap:anywhere"></div>
+      <div id="roleList" class="small"></div>
     </section>
 
     <section class="card" id="mcpCard">
@@ -707,6 +723,9 @@
 </main>
 
 <section id="settingsPage" class="analytics-page" aria-label="Pengaturan" hidden><div class="settings-grid" id="settingsGrid"></div></section>
+  <!-- Dipakai bersama Pustaka Skill dan Role; di luar kartu agar tidak ikut tersembunyi. -->
+  <div id="skillScopePop" class="sk-pop" role="dialog" aria-label="Atur scope project" hidden></div>
+  <dialog id="skillDlg"></dialog>
 
 <section id="analyticsPage" class="analytics-page" aria-label="Halaman AI Analytics" hidden>
   <div class="an-head">
@@ -2404,11 +2423,53 @@ const skClosePop = () => {
   skScopeState.skill = null;
   skScopeState.anchor = null;
 };
-const skSaveTarget = (skill, target) => skRun(async () => {
-  await api(skUrl(skill.name), { method: "PUT", body: JSON.stringify({ target }) });
-  skill.target = target;
-  await renderSkills(skill.name);
+// item.save dipakai role; tanpa itu berarti skill.
+const skSaveTarget = (item, target) => skRun(async () => {
+  if (item.save) await item.save(target);
+  else await api(skUrl(item.name), { method: "PUT", body: JSON.stringify({ target }) });
+  item.target = target;
+  if (!item.save) await renderSkills(item.name);
 });
+// Badge status + baris chip scope untuk satu skill/role.
+function skScope(s, projects) {
+  const projName = (id) => (projects.find((p) => p.id === id) || {}).name || id;
+  const global = s.target === "*";
+  const ids = Array.isArray(s.target) ? s.target : [];
+  const badge = skEl("span", { className: global ? "sk-badge global" : ids.length ? "sk-badge scoped" : "sk-badge" },
+    global ? "Global" : ids.length ? "Aktif di " + ids.length + " project" : "Belum dipasang");
+  const bar = skEl("div", { className: "sk-scope-bar" }, skEl("span", { className: "sk-scope-lbl" }, "Scope:"));
+  const chip = (cls, label, aria, next) => {
+    const rm = skEl("button", { type: "button", className: "sk-chip-x", ariaLabel: aria }, "×");
+    rm.onclick = () => skSaveTarget(s, next);
+    bar.append(skEl("span", { className: cls }, label, rm));
+  };
+  if (global) chip("sk-chip", "Global", "Lepas Global", []);
+  else {
+    for (const id of ids.slice(0, 2)) chip("sk-chip proj", projName(id), "Lepas " + projName(id), ids.filter((x) => x !== id));
+    if (ids.length > 2) bar.append(skEl("span", { className: "sk-chip more", title: ids.slice(2).map(projName).join(", ") }, "+" + (ids.length - 2) + " lainnya"));
+  }
+  const btn = skEl("button", { type: "button", className: "btn sm" }, "+ Atur scope");
+  btn.setAttribute("data-sk-scope", s.name);
+  btn.onclick = (ev) => { ev.stopPropagation(); skOpenPop(s, projects, btn); };
+  bar.append(btn);
+  return { badge, bar };
+}
+// Tombol hapus dua langkah (klik kedua dalam 3,5 detik).
+function skDelBtn(run, onConfirm) {
+  const del = skEl("button", { type: "button", className: "btn sm danger-ghost" }, "Hapus");
+  let timer = null;
+  del.onclick = () => run(async () => {
+    if (del.textContent === "Hapus") {
+      del.textContent = "Yakin hapus?";
+      clearTimeout(timer);
+      timer = setTimeout(() => { del.textContent = "Hapus"; }, 3500);
+      return;
+    }
+    clearTimeout(timer);
+    await onConfirm();
+  });
+  return del;
+}
 function skRenderPop() {
   const pop = document.getElementById("skillScopePop");
   const s = skScopeState.skill;
@@ -2481,44 +2542,11 @@ async function renderSkills(openName) {
       list.append(skEl("div", { className: "sk-empty" }, "Belum ada skill. Pindai perangkat atau unggah .skill/.zip."));
       return;
     }
-    const projName = (id) => (projects.find((p) => p.id === id) || {}).name || id;
     const wrap = skEl("div", { className: "sk-list" });
     for (const s of skills) {
-      const global = s.target === "*";
-      const targetIds = Array.isArray(s.target) ? s.target : [];
-      const badgeCls = global ? "sk-badge global" : targetIds.length ? "sk-badge scoped" : "sk-badge";
-      const status = global ? "Global" : targetIds.length ? "Aktif di " + targetIds.length + " project" : "Belum dipasang";
-      const scopeBar = skEl("div", { className: "sk-scope-bar" }, skEl("span", { className: "sk-scope-lbl" }, "Scope:"));
-      if (global) {
-        const rm = skEl("button", { type: "button", className: "sk-chip-x", ariaLabel: "Lepas Global" }, "×");
-        rm.onclick = () => skSaveTarget(s, []);
-        scopeBar.append(skEl("span", { className: "sk-chip" }, "Global", rm));
-      } else {
-        const vis = targetIds.slice(0, 2);
-        for (const id of vis) {
-          const rm = skEl("button", { type: "button", className: "sk-chip-x", ariaLabel: "Lepas " + projName(id) }, "×");
-          rm.onclick = () => skSaveTarget(s, targetIds.filter((x) => x !== id));
-          scopeBar.append(skEl("span", { className: "sk-chip proj" }, projName(id), rm));
-        }
-        const rem = targetIds.length - vis.length;
-        if (rem > 0) scopeBar.append(skEl("span", { className: "sk-chip more", title: targetIds.slice(2).map(projName).join(", ") }, "+" + rem + " lainnya"));
-      }
-      const scopeBtn = skEl("button", { type: "button", className: "btn sm" }, "+ Atur scope");
-      scopeBtn.setAttribute("data-sk-scope", s.name);
-      scopeBtn.onclick = (ev) => { ev.stopPropagation(); skOpenPop(s, projects, scopeBtn); };
-      scopeBar.append(scopeBtn);
-
+      const { badge, bar: scopeBar } = skScope(s, projects);
       const view = skEl("button", { type: "button", className: "btn sm", onclick: () => viewSkill(s.name) }, "Lihat isi");
-      const del = skEl("button", { type: "button", className: "btn sm danger-ghost" }, "Hapus");
-      let delTimer = null;
-      del.onclick = () => skRun(async () => {
-        if (del.textContent === "Hapus") {
-          del.textContent = "Yakin hapus?";
-          clearTimeout(delTimer);
-          delTimer = setTimeout(() => { del.textContent = "Hapus"; }, 3500);
-          return;
-        }
-        clearTimeout(delTimer);
+      const del = skDelBtn(skRun, async () => {
         await api(skUrl(s.name), { method: "DELETE" });
         skClosePop();
         await renderSkills();
@@ -2526,7 +2554,7 @@ async function renderSkills(openName) {
       const desc = skEl("p", { className: "sk-desc" });
       desc.append(skInlineCode(s.description || "Tidak ada deskripsi."));
       wrap.append(skEl("details", { className: "sk-item", open: s.name === openName },
-        skEl("summary", {}, skChevron(), skEl("span", { className: "sk-sum-main" }, skEl("span", { className: "sk-name" }, s.name), skEl("span", { className: badgeCls }, status))),
+        skEl("summary", {}, skChevron(), skEl("span", { className: "sk-sum-main" }, skEl("span", { className: "sk-name" }, s.name), badge)),
         skEl("div", { className: "sk-body" }, desc, skEl("div", { className: "sk-controls" }, scopeBar, skEl("div", { className: "sk-actions" }, view, del)))));
     }
     list.append(wrap);
@@ -2704,6 +2732,73 @@ document.getElementById("skillScanBtn").onclick = () => skRun(async () => {
   }
 });
 renderSkills();
+
+/* ---------- Pustaka Role ---------- */
+const roleUrl = (name) => "/api/roles/" + encodeURIComponent(name);
+const roleRun = async (fn) => {
+  const err = document.getElementById("roleError");
+  err.textContent = "";
+  try { await fn(); } catch (e) { err.textContent = e.message || "Gagal"; }
+};
+async function renderRoles(openName) {
+  await roleRun(async () => {
+    const [{ roles }, { projects = [] }] = await Promise.all([api("/api/roles"), api("/api/projects")]);
+    document.getElementById("roleCount").textContent = roles.length;
+    const list = document.getElementById("roleList");
+    list.replaceChildren();
+    if (!roles.length) {
+      list.append(skEl("div", { className: "sk-empty" }, "Belum ada role. Buat role pertama, atau minta agent membuatnya."));
+      return;
+    }
+    const wrap = skEl("div", { className: "sk-list" });
+    for (const r of roles) {
+      r.save = async (target) => {
+        await api(roleUrl(r.name), { method: "PUT", body: JSON.stringify({ target }) });
+        r.target = target;
+        await renderRoles(r.name);
+      };
+      const { badge, bar } = skScope(r, projects);
+      const access = skEl("span", { className: "sk-badge" }, r.error ? "Tidak valid" : r.access === "read" ? "Hanya baca" : "Baca & tulis");
+      const view = skEl("button", { type: "button", className: "btn sm", onclick: () => viewRole(r) }, "Lihat isi");
+      const del = skDelBtn(roleRun, async () => {
+        await api(roleUrl(r.name), { method: "DELETE" });
+        skClosePop();
+        await renderRoles();
+      });
+      const desc = skEl("p", { className: "sk-desc" });
+      desc.append(skInlineCode(r.error || r.description || "Tidak ada deskripsi."));
+      wrap.append(skEl("details", { className: "sk-item", open: r.name === openName },
+        skEl("summary", {}, skChevron(), skEl("span", { className: "sk-sum-main" }, skEl("span", { className: "sk-name" }, r.name), badge, access)),
+        skEl("div", { className: "sk-body" }, desc, skEl("div", { className: "sk-controls" }, bar, skEl("div", { className: "sk-actions" }, view, del)))));
+    }
+    list.append(wrap);
+  });
+}
+function viewRole(r) {
+  const dlg = document.getElementById("skillDlg");
+  const edit = skEl("button", { type: "button", className: "btn sm", onclick: () => editRole(r) }, "Edit ROLE.md");
+  dlg.replaceChildren(skDlgHead(r.name, edit), skEl("div", { className: "sk-view", style: "grid-template-columns:minmax(0,1fr)" }, skEl("pre", { className: "mono" }, r.content)));
+  if (!dlg.open) dlg.showModal();
+}
+function editRole(r) {
+  const body = skEl("textarea", { value: r.content, required: true, spellcheck: false, rows: 18 });
+  skForm("Edit " + r.name, [["ROLE.md", body]], async () => {
+    await api(roleUrl(r.name) + "/content", { method: "PUT", body: JSON.stringify({ content: body.value }) });
+    document.getElementById("skillDlg").close();
+    await renderRoles(r.name);
+  });
+}
+function newRole() {
+  const name = skEl("input", { required: true, maxLength: 64, pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]*", placeholder: "mis. reviewer" });
+  const body = skEl("textarea", { required: true, rows: 14, spellcheck: false, value: "---\ndescription: Kapan role ini dipakai\nskills: []\naccess: write\n---\nInstruksi untuk agent.\n" });
+  skForm("Role baru", [["Nama (huruf, angka, - atau _)", name], ["ROLE.md (opsional: mcp: [server])", body]], async () => {
+    await api("/api/roles", { method: "POST", body: JSON.stringify({ name: name.value, content: body.value }) });
+    document.getElementById("skillDlg").close();
+    await renderRoles(name.value);
+  });
+}
+document.getElementById("roleNewBtn").addEventListener("click", newRole);
+renderRoles();
 
 async function renderMcpServers(opts = {}) {
   try {
@@ -4165,12 +4260,14 @@ loadAgents();
 (function buildSettings() {
   const grid = $("#settingsGrid");
   const el = (tag, cls, html = "") => { const n = document.createElement(tag); n.className = cls; n.innerHTML = html; return n; };
+  const intro = el("header", "settings-intro", '<h1>Pengaturan</h1><p>Kelola koneksi, izin agent, integrasi, dan perilaku project dari satu tempat.</p>');
   const bridge = el("div", "bridge");
   const span = el("div", "span", '<svg viewBox="0 0 600 90" aria-hidden="true"><path d="M20 70Q300 -30 580 70M20 70H580"/><path class="cable" d="M100 45V70M180 29V70M260 21V70M340 21V70M420 29V70M500 45V70"/><path class="car" d="M20 70H580"/></svg><div class="ends"><span>Chat AI</span><span>Tunnel</span><span>Komputer ini</span></div>');
   bridge.append(span, $("#conn").closest("section"));
   const nav = el("nav", "snav");
-  grid.append(bridge, nav);
-  [["#executionMode", "Mode eksekusi"], ["#mcpList", "MCP eksternal"], ["#skillList", "Pustaka Skill"], ["#agentRoster", "Agents & akses"], ["#updateStatus", "Update lokal"]].forEach(([q, label]) => {
+  nav.setAttribute("aria-label", "Kategori pengaturan");
+  grid.append(intro, bridge, nav);
+  [["#executionMode", "Mode eksekusi"], ["#mcpList", "MCP eksternal"], ["#skillList", "Pustaka Skill"], ["#roleList", "Pustaka Role"], ["#agentRoster", "Agents & akses"], ["#updateStatus", "Update lokal"]].forEach(([q, label]) => {
     const pane = $(q).closest("section");
     const tab = el("button", "");
     tab.type = "button";
@@ -4179,6 +4276,7 @@ loadAgents();
       grid.querySelectorAll(":scope > .card, .snav button").forEach((n) => n.classList.remove("on"));
       pane.classList.add("on");
       tab.classList.add("on");
+      if (q === "#roleList") renderRoles(); // agent bisa mengubah pustaka kapan saja
     };
     nav.append(tab);
     grid.append(pane);

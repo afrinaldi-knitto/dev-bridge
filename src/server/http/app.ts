@@ -1,5 +1,6 @@
 import { addSkillArchive, scanSkills } from "../core/skillImport.js";
 import { addSkill, createSkill, libraryDir, listLibrary, listSkillFiles, readFileInSkill, removeSkill, saveSkillContent, setTargets } from "../core/skillLibrary.js";
+import { listRoles, removeRole, rolesDir, saveRole, setRoleTargets } from "../core/roleLibrary.js";
 import { parseFrontMatter } from "../core/projectRules.js";
 import { readFile, stat } from "node:fs/promises";
 import { execFile, spawn } from "node:child_process";
@@ -489,6 +490,27 @@ export function createApp(ctx: Ctx, opts: { launchKey?: string; mcpHostSources?:
     const t = req.body?.target;
     if (t !== "*" && !(Array.isArray(t) && t.every((x) => typeof x === "string"))) throw new ToolError("INVALID_ARGS", "target harus '*' atau daftar id project");
     await setTargets(String(req.params.name), t);
+    res.json({ ok: true });
+  }));
+
+  // ---- Pustaka Role (khusus pemilik) ----
+  app.get("/api/roles", ah(async (_req, res) => { res.json({ dir: rolesDir(), roles: await listRoles() }); }));
+  app.post("/api/roles", ah(async (req, res) => {
+    await saveRole(String(req.body?.name ?? ""), String(req.body?.content ?? ""), true);
+    res.json({ ok: true });
+  }));
+  app.put("/api/roles/:name/content", ah(async (req, res) => {
+    await saveRole(String(req.params.name), String(req.body?.content ?? ""), false);
+    res.json({ ok: true });
+  }));
+  app.delete("/api/roles/:name", ah(async (req, res) => {
+    await removeRole(String(req.params.name));
+    res.json({ ok: true });
+  }));
+  app.put("/api/roles/:name", ah(async (req, res) => {
+    const t = req.body?.target;
+    if (t !== "*" && !(Array.isArray(t) && t.every((x) => typeof x === "string"))) throw new ToolError("INVALID_ARGS", "target harus '*' atau daftar id project");
+    await setRoleTargets(String(req.params.name), t);
     res.json({ ok: true });
   }));
 

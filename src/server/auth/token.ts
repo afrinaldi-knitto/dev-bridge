@@ -142,7 +142,7 @@ export function loadExecutionSettings(projectId: string): ExecutionSettings {
         write_binary_file: "deny", begin_binary_upload: "deny", append_binary_chunk: "deny", commit_binary_upload: "deny", abort_binary_upload: "deny",
         run_task: "deny", run_command: "deny", run_shell: "deny", run_skill_script: "deny", register_task: "deny", unregister_task: "deny", verify_project: "deny",
         acquire_file_lock: "deny", release_file_lock: "deny", resolve_file_lock_conflict: "deny", handoff_workplan: "deny",
-        begin_task: "deny", update_workplan: "deny", resume_task: "deny", end_task: "deny", set_agent_status: "deny",
+        begin_task: "deny", update_workplan: "deny", claim_next_workplan_step: "deny", resume_task: "deny", end_task: "deny", set_agent_status: "deny",
       },
       approvedTools: [],
       warning: "Konfigurasi global rusak atau tidak valid; operasi mutasi ditolak sampai diperbaiki.",

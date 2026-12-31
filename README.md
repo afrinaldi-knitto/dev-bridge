@@ -191,6 +191,40 @@ Kartu **Pustaka Skill** menyimpan skill (folder berisi `SKILL.md`, boleh dengan 
 - **Script:** `run_skill_script` menjalankan `.js .mjs .cjs .py .sh .ps1` dari folder skill (cwd = root project; interpreter harus terpasang). Policy default `ask`: disetujui sekali per versi isi skill, sampai server restart.
 - **Perbarui:** impor ulang lewat **Pindai** atau unggah arsip yang sama; pemasangan project tetap, editan manual pada salinan tertimpa.
 
+### Role
+
+Role adalah folder berisi `ROLE.md` di `~/.devbridge/roles`, dipasang global atau per project seperti skill:
+
+```markdown
+---
+name: programmer
+description: Implementasi kode dan test
+skills: [ponytail]
+access: write
+mcp: [knitto, lain__nama_tool]
+---
+Instruksi role.
+```
+
+```bash
+npm run skills -- role-add ./programmer
+npm run skills -- role-attach programmer --global    # atau --project <id>; role-detach untuk melepas
+```
+
+Agent berpindah dengan `set_role` (tanpa `name` = keluar). Selama role aktif, `skills` role itu **menggantikan** skill terpasang project (tidak perlu dipasang terpisah) dan wajib dimuat ulang. Role aktif kembali kosong setelah `get_project_info` atau restart server.
+
+**Mengelola role:** lewat halaman **Pengaturan → Pustaka Role** (buat, edit `ROLE.md`, atur scope, hapus), CLI di atas, atau oleh agent sendiri dengan `list_role_library`, `save_role`, `delete_role`, dan `attach_role`. Agent tidak perlu approval, termasuk untuk memasang role global; bila ada role belum terpasang, `get_project_info` menyebutkannya di `unattachedRoles`. Pengaman yang tetap berlaku: mode `restricted-operations` meminta approval, kill switch menolak, role `access: read` tidak bisa mengubah pustaka, dan role yang dihapus dipindah ke `~/.devbridge/roles/.trash`. Isi `ROLE.md` menjadi instruksi bagi agent berikutnya, jadi periksa sesekali role yang dibuat agent.
+
+**Smart route:** beri `role` pada langkah `begin_task`/`update_workplan`. Saat langkah menjadi `in_progress`, role aktif mengikutinya dan respons berisi `roleSwitch` (instruksi, skill wajib, dan handoff ringkas: tujuan, langkah, hasil langkah selesai, keputusan). Tulis hasil penting di `note` langkah, karena itulah yang dibawa ke role berikutnya. `resume_task` di chat baru memulihkan role, dan `end_task` mengosongkannya. Batasnya: riwayat chat tidak terhapus, agent bisa berpindah sendiri ke role terpasang mana pun.
+
+**Akses per role** (diperiksa saat tool dipanggil, ditolak dengan `ROLE_FORBIDDEN`):
+
+- `access: read` — hanya tool read-only. Pengecualian: koordinasi role/workplan, `verify_project`, dan `end_task` (keduanya menjalankan profil verifikasi dari config). Default `write`.
+- `mcp: [server, server__tool]` — allowlist MCP eksternal yang boleh dipanggil. Tanpa field = tidak dibatasi; `[]` = tidak ada. `discover_tools`/`describe_tool` tidak ikut disaring.
+- Pada role `read`, tool MCP eksternal dianggap read-only berdasarkan `readOnlyHint` dari server itu sendiri; gunakan `mcp` bila server tidak dipercaya.
+
+Ini pagar alur kerja, bukan batas keamanan: agent dapat keluar lewat `set_role` atau `get_project_info`. Policy/approval pemilik tetap berlaku.
+
 Panel UI:
 
 - **Kiri** — Explorer (pohon file) & Perubahan (dibuat/diubah/dihapus + statistik).

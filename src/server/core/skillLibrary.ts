@@ -79,6 +79,12 @@ export async function setAssignment(name: string, target: string, attach: boolea
   assertName(name);
   if (attach && !existsSync(path.join(libraryDir(), name, "SKILL.md"))) throw new ToolError("NOT_FOUND", `skill tidak ada di pustaka: ${name}`);
   const a = readAssignments();
+  applyTarget(a, name, target, attach);
+  await save(a);
+}
+
+/** Aturan pasang/lepas yang sama untuk skill dan role. */
+export function applyTarget(a: Assignments, name: string, target: string, attach: boolean): void {
   const cur = a[name];
   if (target === "*") {
     if (attach) a[name] = "*";
@@ -94,7 +100,6 @@ export async function setAssignment(name: string, target: string, attach: boolea
     if (set.size) a[name] = [...set];
     else delete a[name];
   }
-  await save(a);
 }
 
 export async function listSkillFiles(dir: string): Promise<string[]> {

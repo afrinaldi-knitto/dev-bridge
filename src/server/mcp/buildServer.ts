@@ -13,7 +13,8 @@ import { freshEnv } from "../core/commandEnv.js";
 import { GitWorktreeManager } from "../core/gitWorktrees.js";
 import { DependencyGraphAnalyzer } from "../core/dependencyGraph.js";
 import { getSkill, listSkills, loadProjectRules, readSkillFile, resolveSkillScript } from "../core/projectRules.js";
-import { assertSkillsRead, markSkillRead, pendingSkills, resetSkillReads } from "../core/skillGate.js";
+import { assertSkillsRead, assertRoleCanWrite, assertRoleMcp, markSkillRead, pendingSkills, resetSkillReads, activeRole, setActiveRole, applyStepRole } from "../core/skillGate.js";
+import { roleCatalog, loadRole, listRoles, saveRole, removeRole, setRoleAssignment } from "../core/roleLibrary.js";
 import { formatHandoff, readHandoff } from "../core/handoff.js";
 import { runVerifyLevel, type VerifyLevel } from "../core/verify.js";
 import { inspectUiLayout } from "../core/uiInspector.js";
@@ -56,6 +57,15 @@ const SKILL_GATED_TOOLS = new Set([
   "write_file", "str_replace", "make_dir", "move_path", "delete_path", "git_restore",
   "write_binary_file", "begin_binary_upload", "commit_binary_upload", "git_worktree_create", "git_worktree_remove",
   "run_command", "run_shell", "run_task", "run_skill_script", "register_task", "verify_project",
+]);
+
+/**
+ * Tool non-readOnly yang tetap boleh untuk role access=read: koordinasi role/workplan dan verifikasi.
+ * invoke_tool diperiksa pada tool targetnya.
+ */
+const ROLE_READ_EXEMPT = new Set([
+  "invoke_tool", "set_role", "use_project", "set_agent_status", "begin_task", "update_workplan",
+  "claim_next_workplan_step", "resume_task", "handoff_workplan", "end_task", "verify_project", "release_file_lock",
 ]);
 
 function extractResultErrorCode(result: unknown): string | undefined {
@@ -149,6 +159,11 @@ export function deriveActivityLabel(tool: string, a: Record<string, any>): { lab
     case "end_task": return { label: `Menyelesaikan tugas${p(a.task_id) ? " " + p(a.task_id).slice(0, 8) : ""}`, history: true };
     case "verify_project": return { label: `Memverifikasi project (${p(a.level) || "quick"})`, history: true };
     case "inspect_ui_layout": return { label: `Memeriksa layout UI ${p(a.path) || p(a.url)}`.trim(), history: true };
+    case "set_role": return { label: p(a.name) ? `Berganti role ${p(a.name)}` : "Keluar dari role", history: true };
+    case "list_role_library": return { label: "Membaca Pustaka Role", history: false };
+    case "save_role": return { label: `${a.create ? "Membuat" : "Mengedit"} role ${p(a.name)}`, history: true };
+    case "delete_role": return { label: `Menghapus role ${p(a.name)}`, history: true };
+    case "attach_role": return { label: `${a.attach === false ? "Melepas" : "Memasang"} role ${p(a.name)} (${p(a.scope) || "project"})`, history: true };
     case "get_skill": return { label: `Memuat skill ${p(a.name)}`, history: false };
     case "run_skill_script": return { label: `Script skill ${p(a.name)}/${p(a.file)}`, history: true };
     case "review_changes": return { label: "Review perubahan sesi ini", history: true };
@@ -345,9 +360,13 @@ function reg(server: McpServer, name: string, cfg: Record<string, any>, handler:
     const isInternalDelegated = name === "invoke_tool" && !extTarget && Boolean(deferred?.has(targetName));
     try {
       let blocked: unknown;
-      if (ctxRef && SKILL_GATED_TOOLS.has(name)) {
+      if (ctxRef) {
         try {
-          assertSkillsRead(ctxRef.projectId, ctxRef.agents.current().id);
+          // Tanpa readOnlyHint dianggap mutasi (gagal tertutup).
+          if (cfg.annotations?.readOnlyHint !== true && !ROLE_READ_EXEMPT.has(name)) {
+            assertRoleCanWrite(ctxRef.projectId, ctxRef.agents.current().id, name);
+          }
+          if (SKILL_GATED_TOOLS.has(name)) assertSkillsRead(ctxRef.projectId, ctxRef.agents.current().id);
         } catch (e) {
           blocked = textResult(toErrorPayload(e), true);
         }
@@ -452,6 +471,10 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     const wpSnap = ctx.workplans.snapshot();
     const wpActive = wpSnap.active;
     const loadedRules = await loadProjectRules(ctx.root);
+    const agentId = ctx.agents.current().id;
+    const curRole = activeRole(ctx.projectId, agentId);
+    const reqSkills = pendingSkills(ctx.projectId, agentId);
+    const catalog = roleCatalog(ctx.projectId);
     return {
       projectId: ctx.projectId,
       root: ctx.root,
@@ -475,7 +498,31 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
         ...(loadedRules.truncated ? { note: "Aturan melebihi 8000 karakter dan terpotong; baca AGENTS.md lengkap dengan read_file." } : {}),
       },
       skills: await listSkills(ctx.root, ctx.projectId),
-      requiredSkills: pendingSkills(ctx.projectId, ctx.agents.current().id),
+      roles: catalog, // role dipilih lewat set_role; role always: true otomatis aktif
+      ...(curRole ? {
+        activeRole: {
+          name: curRole.name,
+          always: curRole.always,
+          access: curRole.access,
+          mcp: curRole.mcp,
+          instructions: curRole.instructions,
+          requiredSkills: reqSkills,
+        },
+      } : {}),
+      ...(await listRoles().then((all) => {
+        const idle = all.filter((r) => !r.error && r.target !== "*" && !r.target.includes(ctx.projectId));
+        return idle.length ? {
+          unattachedRoles: idle.map(({ name, description }) => ({ name, description })),
+          unattachedRolesInstruction: "Bila salah satu role ini relevan dengan tugas, langsung attach_role lalu set_role (tanpa perlu bertanya ke pemilik).",
+        } : {};
+      })),
+      // Petunjuk hanya dikirim bila ada role, agar project tanpa role tidak membayar tokennya.
+      ...(curRole?.always
+        ? { rolesInstruction: `WAJIB: role "${curRole.name}" selalu aktif (always: true) dan tidak dapat dilepas. Ikuti activeRole.instructions dan panggil get_skill untuk semua requiredSkills pada setiap pesan.` }
+        : catalog.length
+          ? { rolesInstruction: "Tugas multi-peran: beri field role pada tiap langkah begin_task. Saat respons berisi roleSwitch, ikuti instruksinya, get_skill requiredSkills, dan abaikan instruksi role sebelumnya." }
+          : {}),
+      requiredSkills: reqSkills,
       skillsInstruction: "WAJIB get_skill(name) untuk SEMUA requiredSkills sebelum mengerjakan; skill lain dimuat bila cocok dengan tugas.",
       verify: {
         quick: !!(ctx.config.verify?.quick?.length || ctx.tasks.listTasks().some((t) => t.name === "typecheck")),
@@ -540,6 +587,10 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     if (rules.sources.length) headLines.push(`Rules project (${rules.sources.join(", ")}):\n${rules.text}`);
     const skills = await listSkills(ctx.root, ctx.projectId);
     const required = pendingSkills(ctx.projectId, ctx.agents.current().id);
+    const curRole = activeRole(ctx.projectId, ctx.agents.current().id);
+    const roleList = roleCatalog(ctx.projectId);
+    if (curRole) headLines.push(`ROLE AKTIF${curRole.always ? " (always: true, WAJIB)" : ""}: ${curRole.name}\n${curRole.instructions}`);
+    if (roleList.length) headLines.push(`Role tersedia (aktifkan dengan set_role): ${roleList.map((r) => `${r.name} — ${r.description}`).join("; ")}`);
     if (required.length) headLines.push(`SKILL WAJIB (get_skill semuanya sebelum mengerjakan): ${required.join(", ")}`);
     if (skills.length) {
       headLines.push(`Skills tersedia (bila cocok dengan tugas, WAJIB get_skill sebelum mengerjakan): ${skills.map((s) => `${s.name} — ${s.description}${s.when ? ` [kapan: ${s.when}]` : ""}`).join("; ")}`);
@@ -905,13 +956,86 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     return { restored: r.restored, removed: r.removed, ...(r.swept !== undefined ? { swept: r.swept } : {}) };
   }));
 
+  const roleSkills = () => activeRole(ctx.projectId, ctx.agents.current().id)?.skills;
+  // Role salah tulis ditolak sebelum masuk workplan.
+  const toStepInput = (step: any) => {
+    const role = step.role ? loadRole(ctx.projectId, step.role) : null;
+    if (step.role && !role) throw new ToolError("NOT_FOUND", `role tidak terpasang di project ini: ${step.role}`);
+    return { ...step, ...(role ? { role: role.name } : {}), dependsOn: step.depends_on };
+  };
+  const roleSwitch = (wp: Parameters<typeof applyStepRole>[2] | null) => {
+    const change = wp ? applyStepRole(ctx.projectId, ctx.agents.current().id, wp) : null;
+    return change ? { roleSwitch: change } : {};
+  };
+
+  reg(server, "set_role", {
+    title: "Ganti role",
+    description: "Aktifkan satu role terpasang (lihat `roles` di get_project_info); kosongkan name untuk keluar. Selama aktif, hanya skill role itu yang berlaku dan harus dimuat ulang lewat get_skill. Abaikan instruksi/skill role sebelumnya. Ini isolasi lunak: riwayat chat tidak terhapus.",
+    inputSchema: { name: z.string().max(64).optional() },
+    annotations: { readOnlyHint: false },
+  }, async (a: any) => wrap(ctx, "set_role", a, a.name || "(tanpa role)", async () => {
+    const agentId = ctx.agents.current().id;
+    const role = setActiveRole(ctx.projectId, agentId, a.name);
+    const found = role ? (await listSkills(ctx.root, ctx.projectId, role.skills)).map((s) => s.name.toLowerCase()) : [];
+    return {
+      role: role?.name ?? null,
+      instructions: role?.instructions ?? null,
+      access: role?.access ?? null,
+      mcp: role?.mcp ?? null,
+      skills: role?.skills ?? null,
+      missingSkills: role?.skills.filter((s) => !found.includes(s.toLowerCase())) ?? [],
+      requiredSkills: pendingSkills(ctx.projectId, agentId),
+    };
+  }));
+
+  reg(server, "list_role_library", {
+    title: "Daftar Pustaka Role",
+    description: "Semua role di pustaka, termasuk yang belum terpasang, beserta target pemasangan. Isi `name` untuk membaca ROLE.md lengkap.",
+    inputSchema: { name: z.string().max(64).optional() },
+    annotations: { readOnlyHint: true },
+  }, async (a: any) => wrap(ctx, "list_role_library", a, a.name || "semua", async () => {
+    const all = await listRoles();
+    if (!a.name) return { roles: all.map(({ content: _content, target, ...r }) => ({ ...r, installed: target === "*" || target.includes(ctx.projectId), global: target === "*" })) };
+    const found = all.find((r) => r.name === a.name);
+    if (!found) throw new ToolError("NOT_FOUND", `role tidak ada di pustaka: ${a.name}`);
+    return { name: found.name, content: found.content, error: found.error };
+  }));
+
+  reg(server, "save_role", {
+    title: "Buat atau edit role",
+    description: "Buat (create=true) atau timpa ROLE.md di Pustaka Role. content = frontmatter (name, description, skills: [a, b], access: read|write, mcp: [server], always: true|false) lalu instruksi. Belum terpasang sampai attach_role.",
+    inputSchema: { name: z.string().min(1).max(64), content: z.string().min(1).max(20_000), create: z.boolean().optional() },
+    annotations: { readOnlyHint: false },
+  }, async (a: any) => wrap(ctx, "save_role", { name: a.name, create: a.create }, a.name, async () => {
+    await saveRole(a.name, a.content, a.create === true);
+    return { saved: a.name };
+  }));
+
+  reg(server, "delete_role", {
+    title: "Hapus role",
+    description: "Hapus role dari pustaka (semua project). Folder dipindah ke roles/.trash sehingga bisa dipulihkan pemilik.",
+    inputSchema: { name: z.string().min(1).max(64) },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  }, async (a: any) => wrap(ctx, "delete_role", a, a.name, async () => ({ deleted: a.name, trash: await removeRole(a.name) })));
+
+  reg(server, "attach_role", {
+    title: "Pasang atau lepas role",
+    description: "Pasang (default) atau lepas (attach=false) role untuk project aktif (scope=project, default) atau semua project (scope=global). Boleh langsung dipakai bila ada role belum terpasang yang relevan dengan tugas; setelah itu panggil set_role.",
+    inputSchema: { name: z.string().min(1).max(64), attach: z.boolean().optional(), scope: z.enum(["project", "global"]).optional() },
+    annotations: { readOnlyHint: false },
+  }, async (a: any) => wrap(ctx, "attach_role", a, a.name, async () => {
+    const attach = a.attach !== false;
+    await setRoleAssignment(a.name, a.scope === "global" ? "*" : ctx.projectId, attach);
+    return { role: a.name, attached: attach, scope: a.scope ?? "project", roles: roleCatalog(ctx.projectId) };
+  }));
+
   reg(server, "get_skill", {
     title: "Muat skill",
     description: "Ambil isi lengkap dan daftar file satu skill (project, pustaka terpasang, atau bawaan) — SOP khusus yang dimuat saat dibutuhkan. Katalog skill ada di get_project_context/get_project_info. Gunakan sebelum mulai pekerjaan yang cocok dengan deskripsinya.",
     inputSchema: { name: z.string().min(1).max(64) },
     annotations: { readOnlyHint: true },
   }, async (a: any) => wrap(ctx, "get_skill", a, a.name, async () => {
-    const skill = await getSkill(ctx.root, a.name, ctx.projectId);
+    const skill = await getSkill(ctx.root, a.name, ctx.projectId, roleSkills());
     markSkillRead(ctx.projectId, ctx.agents.current().id, skill.name);
     return skill;
   }));
@@ -921,7 +1045,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     description: "Baca file pendukung skill (references/, scripts/, assets teks) yang tercantum di get_skill. Lanjutkan file panjang dengan next_offset.",
     inputSchema: { name: z.string().min(1).max(64), file: z.string().min(1).max(300), offset: z.number().int().min(0).optional() },
     annotations: { readOnlyHint: true },
-  }, async (a: any) => wrap(ctx, "read_skill_file", a, `${a.name}/${a.file}`, () => readSkillFile(ctx.root, a.name, a.file, a.offset ?? 0, ctx.projectId)));
+  }, async (a: any) => wrap(ctx, "read_skill_file", a, `${a.name}/${a.file}`, () => readSkillFile(ctx.root, a.name, a.file, a.offset ?? 0, ctx.projectId, roleSkills())));
 
   reg(server, "run_skill_script", {
     title: "Jalankan script skill",
@@ -937,7 +1061,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
   }, async (a: any) => {
     let script: Awaited<ReturnType<typeof resolveSkillScript>>;
     try {
-      script = await resolveSkillScript(ctx.root, a.name, a.file, ctx.projectId);
+      script = await resolveSkillScript(ctx.root, a.name, a.file, ctx.projectId, roleSkills());
     } catch (e) {
       return textResult(toErrorPayload(e), true);
     }
@@ -1070,6 +1194,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
           title: z.string().min(1).max(200),
           status: z.enum(["pending", "in_progress", "done", "blocked", "skipped"]).optional(),
           note: z.string().max(300).optional(),
+          role: z.string().max(64).optional(),
           depends_on: z.array(z.string().min(1).max(32)).max(30).optional(),
         }),
       ])).max(30).optional(),
@@ -1123,7 +1248,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     const created = await ctx.workplans.begin({
       label: String(a.label ?? "tugas"),
       goal: a.goal,
-      steps: a.steps?.map((step: any) => typeof step === "string" ? step : { ...step, dependsOn: step.depends_on }),
+      steps: a.steps?.map((step: any) => typeof step === "string" ? step : toStepInput(step)),
       decisions: a.decisions,
       agent: ctx.agents.current().id,
       gitHeadAtStart: gi.isRepo ? await gitHeadSha(ctx.root) : null,
@@ -1148,6 +1273,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       createdByAgent: wp.createdByAgent ?? null,
       assignedAgent: wp.assignedAgent ?? null,
       steps: wp.steps,
+      ...roleSwitch(wp),
       checkpoint_id: checkpointId,
       gitHead: wp.gitHeadAtStart,
       changedAtStart: changed.files,
@@ -1176,8 +1302,10 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     description: "Secara atomik mengklaim satu langkah workplan yang semua dependensinya selesai. Hanya satu langkah dapat in_progress pada satu waktu; principal agent berasal dari autentikasi. Panggil update_workplan untuk menandai langkah selesai sebelum mengklaim langkah berikutnya.",
     inputSchema: {},
     annotations: { readOnlyHint: false },
-  }, async (a: any) => wrap(ctx, "claim_next_workplan_step", a, "claim next ready step", async () =>
-    ctx.workplans.claimNextStep(ctx.agents.current().id)));
+  }, async (a: any) => wrap(ctx, "claim_next_workplan_step", a, "claim next ready step", async () => {
+    const claim = await ctx.workplans.claimNextStep(ctx.agents.current().id);
+    return { ...claim, ...roleSwitch(ctx.workplans.getActive(ctx.agents.current().id)) };
+  }));
 
   reg(server, "update_workplan", {
     title: "Perbarui workplan & milestone",
@@ -1190,6 +1318,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
         title: z.string().max(200).optional(),
         status: z.enum(["pending", "in_progress", "done", "blocked", "skipped"]).optional(),
         note: z.string().max(300).optional(),
+        role: z.string().max(64).optional(),
         depends_on: z.array(z.string().min(1).max(32)).max(30).optional(),
       })).max(30).optional(),
       decisions: z.array(z.string().max(240)).max(20).optional(),
@@ -1203,7 +1332,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
     const upd = await ctx.workplans.update({
       taskId: a.task_id,
       goal: a.goal,
-      steps: a.steps?.map((step: any) => ({ ...step, dependsOn: step.depends_on })),
+      steps: a.steps?.map(toStepInput),
       decisions: a.decisions,
       nextAction: a.next_action,
       status: a.status,
@@ -1236,6 +1365,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       lastGreenMilestoneId: milestoneCheckpointId ?? upd.workplan.lastGreenMilestoneId,
       autoVerify: { status: ctx.autoVerify.status, ok: ctx.autoVerify.ok },
       steps: upd.workplan.steps,
+      ...roleSwitch(upd.workplan),
     };
   }));
 
@@ -1268,8 +1398,11 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       autoVerify: { status: ctx.autoVerify.status, ok: ctx.autoVerify.ok, updatedAt: ctx.autoVerify.updatedAt },
       diagnostics: ctx.tasks.lastDiagnostics.map((d) => ({ file: d.file, line: d.line, message: d.message })),
     });
+    // Chat baru belum memegang instruksi role: mulai dari nol agar paket role dikirim lagi.
+    if (res.workplan.steps.some((s) => s.role)) resetSkillReads(ctx.projectId, me.id);
     return {
       task_id: res.workplan.id,
+      ...roleSwitch(res.workplan),
       projectId: res.workplan.projectId,
       projectName: res.workplan.projectName,
       previousStatus: res.previousStatus,
@@ -1375,6 +1508,7 @@ export function buildServer(ctx: Ctx, host?: import("../core/projectHost.js").Pr
       autoVerify: autoVerifySnap,
     });
     ctx.agents.setWorkplan(undefined);
+    roleSwitch(completed); // workplan selesai = keluar dari role
     return {
       task_id: completed.id,
       projectId: completed.projectId,
@@ -2077,6 +2211,7 @@ Langkah wajib:
         if (!spec) throw new ToolError("NOT_FOUND", `Server MCP eksternal tidak ditemukan: ${ext.server}`);
         const toolEntry = await ctx.mcpBridge.describeTool(a.name);
         if (!toolEntry) throw new ToolError("NOT_FOUND", `Tool '${ext.tool}' tidak ditemukan di server '${ext.server}'`);
+        assertRoleMcp(ctx.projectId, ctx.agents.current().id, ext.server, ext.tool, toolEntry.readOnlyHint === true);
         if (!toolEntry.readOnlyHint) assertSkillsRead(ctx.projectId, ctx.agents.current().id);
         const externalEpoch = ctx.policy.epoch;
         await ctx.policy.checkExternalMcp({

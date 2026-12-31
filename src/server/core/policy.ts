@@ -38,6 +38,7 @@ const MUTATING = new Set([
   "begin_task", "update_workplan", "claim_next_workplan_step", "resume_task", "end_task", "set_agent_status",
   "acquire_file_lock", "release_file_lock", "resolve_file_lock_conflict", "handoff_workplan",
   "run_command", "run_shell", "run_skill_script", "verify_project", "inspect_ui_layout",
+  "save_role", "delete_role", "attach_role",
 ]);
 
 const RESTRICTED_SAFE_CONTROLS = new Set([
